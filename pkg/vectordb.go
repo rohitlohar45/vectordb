@@ -2,6 +2,7 @@ package vectordb
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"rohitlohar45/vectordb/internal/db"
@@ -53,6 +54,9 @@ type IndexStats struct {
 
 // NewVectorDB creates a new vector database instance
 func NewVectorDB(config *Config) (*VectorDB, error) {
+	if config == nil {
+		return nil, fmt.Errorf("config is required")
+	}
 	internalConfig := &db.Config{
 		DataDir:       config.DataDir,
 		WALEnabled:    config.WALEnabled,
@@ -70,6 +74,9 @@ func NewVectorDB(config *Config) (*VectorDB, error) {
 
 // Insert adds a new vector to the database
 func (vdb *VectorDB) Insert(ctx context.Context, vector *Vector) error {
+	if vector == nil {
+		return fmt.Errorf("vector is required")
+	}
 	internalVector := &db.Vector{
 		ID:        vector.ID,
 		Data:      vector.Data,
@@ -82,6 +89,9 @@ func (vdb *VectorDB) Insert(ctx context.Context, vector *Vector) error {
 
 // Search performs vector similarity search
 func (vdb *VectorDB) Search(ctx context.Context, query *SearchQuery) ([]*SearchResult, error) {
+	if query == nil {
+		return nil, fmt.Errorf("query is required")
+	}
 	internalQuery := &db.SearchQuery{
 		Vector:         query.Vector,
 		TopK:           query.TopK,
@@ -96,9 +106,6 @@ func (vdb *VectorDB) Search(ctx context.Context, query *SearchQuery) ([]*SearchR
 
 	results := make([]*SearchResult, 0, len(internalResults))
 	for _, result := range internalResults {
-		if result.Distance == 1 {
-			continue
-		}
 
 		results = append(results, &SearchResult{
 			Vector: &Vector{
@@ -117,6 +124,9 @@ func (vdb *VectorDB) Search(ctx context.Context, query *SearchQuery) ([]*SearchR
 
 // Update modifies an existing vector
 func (vdb *VectorDB) Update(ctx context.Context, vector *Vector) error {
+	if vector == nil {
+		return fmt.Errorf("vector is required")
+	}
 	internalVector := &db.Vector{
 		ID:        vector.ID,
 		Data:      vector.Data,

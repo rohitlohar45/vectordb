@@ -23,6 +23,7 @@ func NewStorage(dataDir string) (*Storage, error) {
 
 	opts := badger.DefaultOptions(filepath.Join(dataDir, "badger"))
 	opts.Logger = nil
+	opts.SyncWrites = true
 
 	db, err := badger.Open(opts)
 	if err != nil {
@@ -45,7 +46,10 @@ func (s *Storage) Store(vector *Vector) error {
 	}
 
 	return s.db.Update(func(txn *badger.Txn) error {
-		key := []byte(vector.Namespace + ":" + vector.ID)
+		if err := deleteLegacy(txn, vector.ID, vector.Namespace); err != nil {
+			return err
+		}
+		key := []byte(vectorKey(vector.Namespace, vector.ID))
 		return txn.Set(key, data)
 	})
 }
@@ -55,10 +59,13 @@ func (s *Storage) Load(id, namespace string) (*Vector, error) {
 	defer s.mu.RUnlock()
 
 	var vector *Vector
-	key := []byte(namespace + ":" + id)
+	key := []byte(vectorKey(namespace, id))
 
 	err := s.db.View(func(txn *badger.Txn) error {
 		item, err := txn.Get(key)
+		if err == badger.ErrKeyNotFound {
+			item, err = txn.Get([]byte(namespace + ":" + id))
+		}
 		if err != nil {
 			return err
 		}
@@ -111,46 +118,35 @@ func (s *Storage) LoadAll() ([]*Vector, error) {
 	return vectors, nil
 }
 
-func (s *Storage) Delete(id string) error {
+func (s *Storage) Delete(id, namespace string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	return s.db.Update(func(txn *badger.Txn) error {
-		// We need to find and delete all keys with this ID across namespaces
-		opts := badger.DefaultIteratorOptions
-		it := txn.NewIterator(opts)
-		defer it.Close()
-
-		var keysToDelete [][]byte
-		for it.Rewind(); it.Valid(); it.Next() {
-			item := it.Item()
-			key := item.Key()
-
-			// Extract ID from key (format: namespace:id)
-			keyStr := string(key)
-			if len(keyStr) > 0 {
-				parts := []byte(keyStr)
-				// Find the last colon to separate namespace:id
-				colonIdx := -1
-				for i := len(parts) - 1; i >= 0; i-- {
-					if parts[i] == ':' {
-						colonIdx = i
-						break
-					}
-				}
-				if colonIdx > 0 && string(parts[colonIdx+1:]) == id {
-					keysToDelete = append(keysToDelete, append([]byte(nil), key...))
-				}
-			}
+		if err := deleteLegacy(txn, id, namespace); err != nil {
+			return err
 		}
-
-		for _, key := range keysToDelete {
-			if err := txn.Delete(key); err != nil {
-				return err
-			}
-		}
-		return nil
+		return txn.Delete([]byte(vectorKey(namespace, id)))
 	})
+}
+
+// Legacy keys are removed only when their stored identity matches.
+func deleteLegacy(txn *badger.Txn, id, namespace string) error {
+	key := []byte(namespace + ":" + id)
+	item, err := txn.Get(key)
+	if err == badger.ErrKeyNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var v Vector
+	if err := item.Value(func(data []byte) error { return json.Unmarshal(data, &v) }); err != nil {
+		return err
+	}
+	if v.ID == id && v.Namespace == namespace {
+		return txn.Delete(key)
+	}
+	return nil
 }
 
 func (s *Storage) Close() error {

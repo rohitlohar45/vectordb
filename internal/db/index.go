@@ -5,13 +5,15 @@ import (
 	"math"
 	"sort"
 	"sync"
+
+	"rohitlohar45/vectordb/internal/db/hnsw"
 )
 
 type Index interface {
 	Add(vector *Vector) error
 	Search(query []float32, topK int, namespace string, candidateIDs []string) ([]*SearchResult, error)
 	Update(vector *Vector) error
-	Delete(id string) error
+	Delete(id, namespace string) error
 	Stats() *IndexStats
 }
 
@@ -36,7 +38,7 @@ func (idx *BruteForceIndex) Add(vector *Vector) error {
 		return fmt.Errorf("vector dimension mismatch: expected %d, got %d", idx.dimension, len(vector.Data))
 	}
 
-	idx.vectors[vector.ID] = vector
+	idx.vectors[vectorKey(vector.Namespace, vector.ID)] = vector
 	return nil
 }
 
@@ -46,6 +48,10 @@ func (idx *BruteForceIndex) Search(query []float32, topK int, namespace string, 
 
 	if len(query) != idx.dimension {
 		return nil, fmt.Errorf("query dimension mismatch: expected %d, got %d", idx.dimension, len(query))
+	}
+
+	if topK <= 0 {
+		return []*SearchResult{}, nil
 	}
 
 	var candidates []*Vector
@@ -61,7 +67,7 @@ func (idx *BruteForceIndex) Search(query []float32, topK int, namespace string, 
 		if namespace != "" && vector.Namespace != namespace {
 			continue
 		}
-		if len(candidateIDs) > 0 && !candidateSet[vector.ID] {
+		if len(candidateIDs) > 0 && !candidateSet[vectorKey(vector.Namespace, vector.ID)] {
 			continue
 		}
 		candidates = append(candidates, vector)
@@ -90,11 +96,11 @@ func (idx *BruteForceIndex) Update(vector *Vector) error {
 	return idx.Add(vector)
 }
 
-func (idx *BruteForceIndex) Delete(id string) error {
+func (idx *BruteForceIndex) Delete(id, namespace string) error {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 
-	delete(idx.vectors, id)
+	delete(idx.vectors, vectorKey(namespace, id))
 	return nil
 }
 
@@ -116,160 +122,71 @@ func (idx *BruteForceIndex) Stats() *IndexStats {
 }
 
 type HNSWIndex struct {
-	vectors   map[string]*Vector
+	index     *hnsw.Index
 	dimension int
-	mu        sync.RWMutex
-	graph     map[string][]string
 }
 
 func NewHNSWIndex(dimension int) *HNSWIndex {
+	cfg := hnsw.DefaultConfig(dimension)
 	return &HNSWIndex{
-		vectors:   make(map[string]*Vector),
+		index:     hnsw.NewIndex(cfg),
 		dimension: dimension,
-		graph:     make(map[string][]string),
 	}
 }
 
 func (idx *HNSWIndex) Add(vector *Vector) error {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-
 	if len(vector.Data) != idx.dimension {
 		return fmt.Errorf("vector dimension mismatch: expected %d, got %d", idx.dimension, len(vector.Data))
 	}
-
-	idx.vectors[vector.ID] = vector
-
-	var neighbors []string
-	var distances []float32
-
-	for id, v := range idx.vectors {
-		if id == vector.ID {
-			continue
-		}
-		if v.Namespace != vector.Namespace {
-			continue
-		}
-
-		dist := cosineSimilarity(vector.Data, v.Data)
-		neighbors = append(neighbors, id)
-		distances = append(distances, dist)
-	}
-
-	if len(neighbors) > 0 {
-		type neighborPair struct {
-			id   string
-			dist float32
-		}
-
-		pairs := make([]neighborPair, len(neighbors))
-		for i := range neighbors {
-			pairs[i] = neighborPair{neighbors[i], distances[i]}
-		}
-
-		sort.Slice(pairs, func(i, j int) bool {
-			return pairs[i].dist < pairs[j].dist
-		})
-
-		maxConnections := 16
-		if len(pairs) < maxConnections {
-			maxConnections = len(pairs)
-		}
-
-		connections := make([]string, maxConnections)
-		for i := 0; i < maxConnections; i++ {
-			connections[i] = pairs[i].id
-		}
-
-		idx.graph[vector.ID] = connections
-	}
-
-	return nil
+	return idx.index.Add(vectorKey(vector.Namespace, vector.ID), vector.Data, vector.Namespace, vector)
 }
 
 func (idx *HNSWIndex) Search(query []float32, topK int, namespace string, candidateIDs []string) ([]*SearchResult, error) {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
-
 	if len(query) != idx.dimension {
 		return nil, fmt.Errorf("query dimension mismatch: expected %d, got %d", idx.dimension, len(query))
 	}
 
-	var candidates []*Vector
-	candidateSet := make(map[string]bool)
+	rawResults, err := idx.index.Search(query, topK, namespace, candidateIDs)
+	if err != nil {
+		return nil, err
+	}
 
-	if len(candidateIDs) > 0 {
-		for _, id := range candidateIDs {
-			candidateSet[id] = true
+	results := make([]*SearchResult, len(rawResults))
+	for i, res := range rawResults {
+		var vec *Vector
+		if v, ok := res.Value.(*Vector); ok && v != nil {
+			vec = v
+		} else {
+			vec = &Vector{
+				ID:        res.ID,
+				Data:      res.Vector,
+				Namespace: res.Namespace,
+			}
+		}
+		results[i] = &SearchResult{
+			Vector:   vec,
+			Distance: res.Distance,
 		}
 	}
-
-	for _, vector := range idx.vectors {
-		if namespace != "" && vector.Namespace != namespace {
-			continue
-		}
-		if len(candidateIDs) > 0 && !candidateSet[vector.ID] {
-			continue
-		}
-		candidates = append(candidates, vector)
-	}
-
-	var results []*SearchResult
-	for _, vector := range candidates {
-		distance := cosineSimilarity(query, vector.Data)
-		results = append(results, &SearchResult{
-			Vector:   vector,
-			Distance: distance,
-		})
-	}
-
-	sort.Slice(results, func(i, j int) bool {
-		return results[i].Distance < results[j].Distance
-	})
-
-	if topK > len(results) {
-		topK = len(results)
-	}
-	return results[:topK], nil
+	return results, nil
 }
 
 func (idx *HNSWIndex) Update(vector *Vector) error {
-	idx.Delete(vector.ID)
-	return idx.Add(vector)
+	if len(vector.Data) != idx.dimension {
+		return fmt.Errorf("vector dimension mismatch: expected %d, got %d", idx.dimension, len(vector.Data))
+	}
+	return idx.index.Update(vectorKey(vector.Namespace, vector.ID), vector.Data, vector.Namespace, vector)
 }
 
-func (idx *HNSWIndex) Delete(id string) error {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-
-	delete(idx.vectors, id)
-	delete(idx.graph, id)
-
-	for nodeID, connections := range idx.graph {
-		newConnections := make([]string, 0)
-		for _, connID := range connections {
-			if connID != id {
-				newConnections = append(newConnections, connID)
-			}
-		}
-		idx.graph[nodeID] = newConnections
-	}
-
-	return nil
+func (idx *HNSWIndex) Delete(id, namespace string) error {
+	return idx.index.Delete(vectorKey(namespace, id))
 }
 
 func (idx *HNSWIndex) Stats() *IndexStats {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
-
-	namespaceCounts := make(map[string]int)
-	for _, vector := range idx.vectors {
-		namespaceCounts[vector.Namespace]++
-	}
-
+	count, nsCounts := idx.index.Stats()
 	return &IndexStats{
-		VectorCount:    len(idx.vectors),
-		NamespaceCount: namespaceCounts,
+		VectorCount:    count,
+		NamespaceCount: nsCounts,
 		DimensionSize:  idx.dimension,
 		IndexType:      "hnsw",
 	}
@@ -280,17 +197,16 @@ func cosineSimilarity(a, b []float32) float32 {
 		return math.MaxFloat32
 	}
 
-	var dotProduct, normA, normB float32
+	var dotProduct, normA, normB float64
 	for i := range a {
-		dotProduct += a[i] * b[i]
-		normA += a[i] * a[i]
-		normB += b[i] * b[i]
+		x, y := float64(a[i]), float64(b[i])
+		dotProduct += x * y
+		normA += x * x
+		normB += y * y
 	}
-
 	if normA == 0 || normB == 0 {
 		return math.MaxFloat32
 	}
-
-	similarity := dotProduct / (float32(math.Sqrt(float64(normA))) * float32(math.Sqrt(float64(normB))))
-	return 1 - similarity
+	similarity := dotProduct / (math.Sqrt(normA) * math.Sqrt(normB))
+	return float32(1 - math.Max(-1, math.Min(1, similarity)))
 }

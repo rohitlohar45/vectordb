@@ -2,8 +2,12 @@ package db
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"log"
+	"math"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,6 +20,7 @@ type VectorDB struct {
 	mu       sync.RWMutex
 	config   *Config
 	closed   bool
+	failed   error
 }
 
 type Config struct {
@@ -25,80 +30,67 @@ type Config struct {
 	DimensionSize int    `json:"dimension_size"`
 }
 
-func NewVectorDB(config *Config) (*VectorDB, error) {
-	if config.DataDir == "" {
-		config.DataDir = "./data"
-	}
-	if config.IndexType == "" {
-		config.IndexType = "hnsw"
-	}
-
-	storage, err := NewStorage(config.DataDir)
-	if err != nil {
-		return nil, fmt.Errorf("failed to initialize storage: %w", err)
-	}
-
-	var wal *WAL
-	if config.WALEnabled {
-		wal, err = NewWAL(config.DataDir + "/wal")
-		if err != nil {
-			storage.Close()
-			return nil, fmt.Errorf("failed to initialize WAL: %w", err)
-		}
-	}
-
-	metadataEngine := NewMetadataEngine()
-
-	var index Index
-	switch config.IndexType {
-	case "hnsw":
-		index = NewHNSWIndex(config.DimensionSize)
-	case "brute":
-		index = NewBruteForceIndex(config.DimensionSize)
-	default:
-		return nil, fmt.Errorf("unsupported index type: %s", config.IndexType)
-	}
-
-	db := &VectorDB{
-		storage:  storage,
-		index:    index,
-		wal:      wal,
-		metadata: metadataEngine,
-		config:   config,
-	}
-
-	if err := db.bootstrap(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("failed to bootstrap: %w", err)
-	}
-
-	log.Printf("VectorDB initialized with %s index", config.IndexType)
-	return db, nil
+func vectorKey(namespace, id string) string {
+	key, _ := json.Marshal([2]string{namespace, id})
+	return string(key)
 }
 
-func (db *VectorDB) bootstrap() error {
-	log.Println("Bootstrapping database from disk...")
-
-	vectors, err := db.storage.LoadAll()
+func NewVectorDB(config *Config) (*VectorDB, error) {
+	if config == nil {
+		return nil, fmt.Errorf("config is required")
+	}
+	cfg := *config
+	if cfg.DimensionSize <= 0 {
+		return nil, fmt.Errorf("dimension must be positive")
+	}
+	if cfg.DataDir == "" {
+		cfg.DataDir = "./data"
+	}
+	if cfg.IndexType == "" {
+		cfg.IndexType = "hnsw"
+	}
+	var index Index
+	switch cfg.IndexType {
+	case "hnsw":
+		index = NewHNSWIndex(cfg.DimensionSize)
+	case "brute":
+		index = NewBruteForceIndex(cfg.DimensionSize)
+	default:
+		return nil, fmt.Errorf("unsupported index type: %s", cfg.IndexType)
+	}
+	storage, err := NewStorage(cfg.DataDir)
 	if err != nil {
-		return fmt.Errorf("failed to load vectors from storage: %w", err)
+		return nil, err
 	}
-
-	for _, vector := range vectors {
-		if err := db.index.Add(vector); err != nil {
-			return fmt.Errorf("failed to add vector to index: %w", err)
+	db := &VectorDB{storage: storage, index: index, metadata: NewMetadataEngine(), config: &cfg}
+	if cfg.WALEnabled {
+		db.wal, err = NewWAL(filepath.Join(cfg.DataDir, "wal"))
+		if err != nil {
+			_ = storage.Close()
+			return nil, err
 		}
-		db.metadata.AddVector(vector)
-	}
-
-	if db.wal != nil {
-		if err := db.replayWAL(); err != nil {
-			return fmt.Errorf("failed to replay WAL: %w", err)
+		if err = db.replayWAL(); err != nil {
+			_ = db.Close()
+			return nil, err
 		}
 	}
-
-	log.Printf("Bootstrapped %d vectors", len(vectors))
-	return nil
+	vectors, err := storage.LoadAll()
+	if err == nil {
+		for _, v := range vectors {
+			if err = db.validateVector(v); err != nil {
+				break
+			}
+			if err = db.index.Add(v); err != nil {
+				break
+			}
+			db.addMetadata(v)
+		}
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("bootstrap: %w", err)
+	}
+	return db, nil
 }
 
 func (db *VectorDB) replayWAL() error {
@@ -106,184 +98,194 @@ func (db *VectorDB) replayWAL() error {
 	if err != nil {
 		return err
 	}
-
 	for _, entry := range entries {
+		if entry.Vector == nil {
+			return fmt.Errorf("invalid WAL entry %d", entry.ID)
+		}
 		switch entry.Operation {
-		case "INSERT":
-			if err := db.index.Add(entry.Vector); err != nil {
-				log.Printf("WAL replay error for INSERT: %v", err)
+		case "INSERT", "UPDATE":
+			if err = db.validateVector(entry.Vector); err == nil {
+				err = db.storage.Store(entry.Vector)
 			}
-			db.metadata.AddVector(entry.Vector)
-		case "UPDATE":
-			if err := db.index.Update(entry.Vector); err != nil {
-				log.Printf("WAL replay error for UPDATE: %v", err)
-			}
-			db.metadata.UpdateVector(entry.Vector)
 		case "DELETE":
-			if err := db.index.Delete(entry.Vector.ID); err != nil {
-				log.Printf("WAL replay error for DELETE: %v", err)
-			}
-			db.metadata.DeleteVector(entry.Vector.ID)
+			err = db.storage.Delete(entry.Vector.ID, entry.Vector.Namespace)
+		default:
+			return fmt.Errorf("unknown WAL operation %q", entry.Operation)
+		}
+		if err != nil {
+			return fmt.Errorf("replay WAL entry %d: %w", entry.ID, err)
 		}
 	}
+	return db.wal.Truncate()
+}
 
-	log.Printf("Replayed %d WAL entries", len(entries))
+func validateData(data []float32, dimension int) error {
+	if len(data) != dimension {
+		return fmt.Errorf("dimension mismatch: expected %d, got %d", dimension, len(data))
+	}
+	for _, x := range data {
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return fmt.Errorf("vector must contain finite numbers")
+		}
+	}
 	return nil
 }
 
-func (db *VectorDB) Insert(ctx context.Context, vector *Vector) error {
+func (db *VectorDB) validateVector(v *Vector) error {
+	if v == nil {
+		return fmt.Errorf("vector is required")
+	}
+	if strings.TrimSpace(v.ID) == "" {
+		return fmt.Errorf("vector id is required")
+	}
+	return validateData(v.Data, db.config.DimensionSize)
+}
+
+func cloneVector(v *Vector) (*Vector, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("invalid vector metadata: %w", err)
+	}
+	var result Vector
+	err = json.Unmarshal(data, &result)
+	return &result, err
+}
+
+func (db *VectorDB) addMetadata(v *Vector) {
+	copy := *v
+	copy.ID = vectorKey(v.Namespace, v.ID)
+	db.metadata.DeleteVector(copy.ID)
+	db.metadata.AddVector(&copy)
+}
+
+func (db *VectorDB) available(ctx context.Context) error {
 	if db.closed {
 		return fmt.Errorf("database is closed")
 	}
-
-	db.mu.Lock()
-	defer db.mu.Unlock()
-
-	vector.Timestamp = time.Now()
-
-	if db.wal != nil {
-		entry := &WALEntry{
-			Operation: "INSERT",
-			Vector:    vector,
-			Timestamp: time.Now(),
-		}
-		if err := db.wal.Append(entry); err != nil {
-			return fmt.Errorf("failed to write to WAL: %w", err)
-		}
+	if db.failed != nil {
+		return fmt.Errorf("database requires restart after write failure: %w", db.failed)
 	}
-
-	if err := db.index.Add(vector); err != nil {
-		return fmt.Errorf("failed to add to index: %w", err)
-	}
-
-	db.metadata.AddVector(vector)
-
-	if err := db.storage.Store(vector); err != nil {
-		return fmt.Errorf("failed to store vector: %w", err)
-	}
-
-	return nil
+	return ctx.Err()
 }
 
-func (db *VectorDB) Search(ctx context.Context, query *SearchQuery) ([]*SearchResult, error) {
-	if db.closed {
-		return nil, fmt.Errorf("database is closed")
-	}
+func (db *VectorDB) Insert(ctx context.Context, v *Vector) error { return db.put(ctx, v, "INSERT") }
+func (db *VectorDB) Update(ctx context.Context, v *Vector) error { return db.put(ctx, v, "UPDATE") }
 
+func (db *VectorDB) put(ctx context.Context, v *Vector, operation string) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if err := db.available(ctx); err != nil {
+		return err
+	}
+	if err := db.validateVector(v); err != nil {
+		return err
+	}
+	copy, err := cloneVector(v)
+	if err != nil {
+		return err
+	}
+	copy.Timestamp = time.Now().UTC()
+	return db.mutate(operation, copy)
+}
+
+// A failed durable write stops further operations until recovery on restart.
+func (db *VectorDB) mutate(operation string, v *Vector) error {
+	if db.wal != nil {
+		if err := db.wal.Append(&WALEntry{Operation: operation, Vector: v, Timestamp: time.Now().UTC()}); err != nil {
+			db.failed = err
+			return err
+		}
+	}
+	var err error
+	if operation == "DELETE" {
+		err = db.storage.Delete(v.ID, v.Namespace)
+	} else {
+		err = db.storage.Store(v)
+	}
+	if err == nil {
+		if operation == "DELETE" {
+			err = db.index.Delete(v.ID, v.Namespace)
+			db.metadata.DeleteVector(vectorKey(v.Namespace, v.ID))
+		} else {
+			err = db.index.Add(v)
+			db.addMetadata(v)
+		}
+	}
+	if err == nil && db.wal != nil {
+		err = db.wal.Truncate()
+	}
+	if err != nil {
+		db.failed = err
+	}
+	return err
+}
+
+func (db *VectorDB) Search(ctx context.Context, q *SearchQuery) ([]*SearchResult, error) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
-
-	var candidateIDs []string
-	if len(query.MetadataFilter) > 0 {
-		candidateIDs = db.metadata.Filter(query.Namespace, query.MetadataFilter)
-		if len(candidateIDs) == 0 {
+	if err := db.available(ctx); err != nil {
+		return nil, err
+	}
+	if q == nil {
+		return nil, fmt.Errorf("query is required")
+	}
+	if err := validateData(q.Vector, db.config.DimensionSize); err != nil {
+		return nil, err
+	}
+	if q.TopK <= 0 {
+		return nil, fmt.Errorf("top_k must be positive")
+	}
+	var candidates []string
+	if len(q.MetadataFilter) > 0 {
+		candidates = db.metadata.Filter(q.Namespace, q.MetadataFilter)
+		if len(candidates) == 0 {
 			return []*SearchResult{}, nil
 		}
 	}
-
-	results, err := db.index.Search(query.Vector, query.TopK, query.Namespace, candidateIDs)
+	results, err := db.index.Search(q.Vector, q.TopK, q.Namespace, candidates)
 	if err != nil {
-		return nil, fmt.Errorf("search failed: %w", err)
+		return nil, err
 	}
-
-	return results, nil
-}
-
-func (db *VectorDB) Update(ctx context.Context, vector *Vector) error {
-	if db.closed {
-		return fmt.Errorf("database is closed")
-	}
-
-	db.mu.Lock()
-	defer db.mu.Unlock()
-
-	vector.Timestamp = time.Now()
-
-	if db.wal != nil {
-		entry := &WALEntry{
-			Operation: "UPDATE",
-			Vector:    vector,
-			Timestamp: time.Now(),
+	copies := make([]*SearchResult, 0, len(results))
+	for _, r := range results {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if err := db.wal.Append(entry); err != nil {
-			return fmt.Errorf("failed to write to WAL: %w", err)
+		v, err := cloneVector(r.Vector)
+		if err != nil {
+			return nil, err
 		}
+		copies = append(copies, &SearchResult{Vector: v, Distance: r.Distance})
 	}
-
-	if err := db.index.Update(vector); err != nil {
-		return fmt.Errorf("failed to update index: %w", err)
-	}
-
-	db.metadata.UpdateVector(vector)
-
-	if err := db.storage.Store(vector); err != nil {
-		return fmt.Errorf("failed to update storage: %w", err)
-	}
-
-	return nil
+	return copies, nil
 }
 
 func (db *VectorDB) Delete(ctx context.Context, id, namespace string) error {
-	if db.closed {
-		return fmt.Errorf("database is closed")
-	}
-
 	db.mu.Lock()
 	defer db.mu.Unlock()
-
-	vector := &Vector{ID: id, Namespace: namespace}
-
-	if db.wal != nil {
-		entry := &WALEntry{
-			Operation: "DELETE",
-			Vector:    vector,
-			Timestamp: time.Now(),
-		}
-		if err := db.wal.Append(entry); err != nil {
-			return fmt.Errorf("failed to write to WAL: %w", err)
-		}
+	if err := db.available(ctx); err != nil {
+		return err
 	}
-
-	if err := db.index.Delete(id); err != nil {
-		return fmt.Errorf("failed to delete from index: %w", err)
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("vector id is required")
 	}
-
-	db.metadata.DeleteVector(id)
-
-	if err := db.storage.Delete(id); err != nil {
-		return fmt.Errorf("failed to delete from storage: %w", err)
-	}
-
-	return nil
+	return db.mutate("DELETE", &Vector{ID: id, Namespace: namespace})
 }
-
 func (db *VectorDB) GetStats() *IndexStats {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
-
 	return db.index.Stats()
 }
-
 func (db *VectorDB) Close() error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
-
 	if db.closed {
 		return nil
 	}
-
 	db.closed = true
-
+	var err error
 	if db.wal != nil {
-		if err := db.wal.Close(); err != nil {
-			log.Printf("Error closing WAL: %v", err)
-		}
+		err = db.wal.Close()
 	}
-
-	if err := db.storage.Close(); err != nil {
-		log.Printf("Error closing storage: %v", err)
-	}
-
-	log.Println("VectorDB closed successfully")
-	return nil
+	return errors.Join(err, db.storage.Close())
 }

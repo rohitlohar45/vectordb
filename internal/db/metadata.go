@@ -116,7 +116,7 @@ func (me *MetadataEngine) Query(filter map[string]interface{}) []string {
 	for field, queryValue := range filter {
 		currentMatches := make(map[string]struct{})
 
-		if reflect.TypeOf(queryValue).Kind() == reflect.Map {
+		if queryValue != nil && reflect.TypeOf(queryValue).Kind() == reflect.Map {
 			op, val, err := parseQueryCondition(queryValue)
 			if err != nil {
 				fmt.Printf("Error parsing query condition for field %s: %v\n", field, err)
@@ -324,10 +324,13 @@ func (me *MetadataEngine) DeleteVector(vectorID string) {
 // Filter returns vector IDs that match the metadata filter within a namespace
 func (me *MetadataEngine) Filter(namespace string, filter map[string]interface{}) []string {
 	me.mu.RLock()
-	defer me.mu.RUnlock()
 
-	// Get all vector IDs in the namespace
-	namespaceVectorIDs := me.namespaceIndex[namespace]
+	if namespace == "" {
+		me.mu.RUnlock()
+		return me.Query(filter)
+	}
+	namespaceVectorIDs := append([]string(nil), me.namespaceIndex[namespace]...)
+	me.mu.RUnlock()
 	if len(namespaceVectorIDs) == 0 {
 		return []string{}
 	}
@@ -358,39 +361,9 @@ func (me *MetadataEngine) Filter(namespace string, filter map[string]interface{}
 
 // convertToHashableKey converts complex types to hashable keys for map indexing
 func (me *MetadataEngine) convertToHashableKey(value interface{}) interface{} {
-	if value == nil {
-		return nil
+	data, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Sprintf("%T:%v", value, value)
 	}
-
-	// Check if the value is already hashable
-	switch v := value.(type) {
-	case string:
-		// For long strings (like content), use a hash instead of the full string
-		if len(v) > 1000 {
-			// Use a simple hash for very long strings to avoid memory issues
-			hash := 0
-			for _, char := range v {
-				hash = (hash*31 + int(char)) % 1000000
-			}
-			return fmt.Sprintf("hash_%d", hash)
-		}
-		return v
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, bool:
-		return v
-	case []interface{}:
-		// Convert slice to JSON string
-		if jsonBytes, err := json.Marshal(v); err == nil {
-			return string(jsonBytes)
-		}
-		return fmt.Sprintf("%v", v)
-	case map[string]interface{}:
-		// Convert map to JSON string
-		if jsonBytes, err := json.Marshal(v); err == nil {
-			return string(jsonBytes)
-		}
-		return fmt.Sprintf("%v", v)
-	default:
-		// For other types, convert to string
-		return fmt.Sprintf("%v", v)
-	}
+	return string(data)
 }

@@ -1,0 +1,99 @@
+package db
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sync"
+	"testing"
+)
+
+func TestPersistenceAndNamespaces(t *testing.T) {
+	for _, kind := range []string{"brute", "hnsw"} {
+		for _, wal := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/wal=%v", kind, wal), func(t *testing.T) {
+				cfg := &Config{DataDir: t.TempDir(), DimensionSize: 2, IndexType: kind, WALEnabled: wal}
+				d, err := NewVectorDB(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx := context.Background()
+				for _, ns := range []string{"", "a:b", "a"} {
+					v := &Vector{ID: "x:y", Namespace: ns, Data: []float32{1, 0}, Metadata: map[string]interface{}{"n": 7, "null": nil}}
+					if err := d.Insert(ctx, v); err != nil {
+						t.Fatal(err)
+					}
+					v.Data[0] = 0
+				}
+				if d.GetStats().VectorCount != 3 {
+					t.Fatal("namespace collision")
+				}
+				q := &SearchQuery{Vector: []float32{1, 0}, TopK: 10, MetadataFilter: map[string]interface{}{"n": 7, "null": nil}}
+				results, err := d.Search(ctx, q)
+				if err != nil || len(results) != 3 {
+					t.Fatalf("filter: %v %v", results, err)
+				}
+				results[0].Vector.Data[0] = 0
+				if err := d.Delete(ctx, "x:y", "a:b"); err != nil {
+					t.Fatal(err)
+				}
+				if err := d.Update(ctx, &Vector{ID: "x:y", Namespace: "a", Data: []float32{0, 1}, Metadata: map[string]interface{}{"n": 8}}); err != nil {
+					t.Fatal(err)
+				}
+				if err := d.Close(); err != nil {
+					t.Fatal(err)
+				}
+				d, err = NewVectorDB(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				if d.GetStats().VectorCount != 2 {
+					t.Fatal("wrong recovered count")
+				}
+				q.MetadataFilter = map[string]interface{}{"n": 7}
+				results, err = d.Search(ctx, q)
+				if err != nil || len(results) != 1 || results[0].Vector.Namespace != "" || results[0].Vector.Data[0] != 1 {
+					t.Fatalf("recovery: %v %v", results, err)
+				}
+			})
+		}
+	}
+}
+
+func TestValidationAndConcurrentClose(t *testing.T) {
+	if _, err := NewVectorDB(nil); err == nil {
+		t.Fatal("nil config accepted")
+	}
+	cfg := &Config{DataDir: t.TempDir(), DimensionSize: 2, WALEnabled: true}
+	d, err := NewVectorDB(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, v := range []*Vector{nil, {ID: "", Data: []float32{1, 0}}, {ID: "bad", Data: []float32{1}}, {ID: "bad", Data: []float32{float32(math.NaN()), 0}}} {
+		if err := d.Insert(ctx, v); err == nil {
+			t.Fatal("invalid vector accepted")
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = NewVectorDB(cfg)
+	if err != nil {
+		t.Fatal("invalid write poisoned recovery", err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = d.Insert(ctx, &Vector{ID: "x", Data: []float32{1, 0}})
+				_, _ = d.Search(ctx, &SearchQuery{Vector: []float32{1, 0}, TopK: 1})
+			}
+		}()
+	}
+	_ = d.Close()
+	wg.Wait()
+}

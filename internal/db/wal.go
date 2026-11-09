@@ -2,6 +2,7 @@ package db
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -27,6 +28,23 @@ func NewWAL(walDir string) (*WAL, error) {
 		return nil, fmt.Errorf("failed to open WAL file: %w", err)
 	}
 
+	// A final record without a newline was never fully appended.
+	data, err := os.ReadFile(walPath)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		end := bytes.LastIndexByte(data, '\n') + 1
+		if err := file.Truncate(int64(end)); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		if err := file.Sync(); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+	}
 	wal := &WAL{
 		file: file,
 		path: walPath,
@@ -34,7 +52,7 @@ func NewWAL(walDir string) (*WAL, error) {
 
 	entries, err := wal.ReadAll()
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, fmt.Errorf("failed to initialize WAL: %w", err)
 	}
 
@@ -76,10 +94,11 @@ func (w *WAL) ReadAll() ([]*WALEntry, error) {
 		}
 		return nil, fmt.Errorf("failed to open WAL for reading: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	var entries []*WALEntry
 	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -106,14 +125,12 @@ func (w *WAL) Truncate() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	w.file.Close()
-
-	file, err := os.OpenFile(w.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
-	if err != nil {
-		return fmt.Errorf("failed to truncate WAL: %w", err)
+	if err := w.file.Truncate(0); err != nil {
+		return err
 	}
-
-	w.file = file
+	if err := w.file.Sync(); err != nil {
+		return err
+	}
 	w.entryID = 0
 	return nil
 }
