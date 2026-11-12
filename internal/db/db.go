@@ -289,3 +289,9 @@ func (db *VectorDB) Close() error {
 	}
 	return errors.Join(err, db.storage.Close())
 }
+
+func (db *VectorDB) Health(ctx context.Context) error {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return db.available(ctx)
+}

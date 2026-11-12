@@ -1,0 +1,39 @@
+package main
+
+import (
+	"context"
+	"net"
+	"testing"
+)
+
+func TestInvalidConfigDoesNotOpenStorage(t *testing.T) {
+	t.Setenv("VECTORDB_HTTP_ADDR", ":8080")
+	t.Setenv("VECTORDB_API_TOKEN", "")
+	if err := run(context.Background(), nil); err == nil {
+		t.Fatal("public listener accepted without token")
+	}
+	t.Setenv("VECTORDB_DIMENSION", "oops")
+	if err := run(context.Background(), nil); err == nil {
+		t.Fatal("invalid environment accepted")
+	}
+}
+
+func TestListenFailureReturnsErrorAndClosesDatabase(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	t.Setenv("VECTORDB_HTTP_ADDR", listener.Addr().String())
+	t.Setenv("VECTORDB_DIMENSION", "2")
+	t.Setenv("VECTORDB_DATA_DIR", t.TempDir())
+	if err := run(context.Background(), nil); err == nil {
+		t.Fatal("bind failure returned success")
+	}
+	// Reopening the same data directory must succeed after the failed start.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := run(ctx, []string{"--http-addr", "127.0.0.1:0"}); err != nil {
+		t.Fatal(err)
+	}
+}

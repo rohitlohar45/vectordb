@@ -157,3 +157,6 @@ func (vdb *VectorDB) GetStats() *IndexStats {
 func (vdb *VectorDB) Close() error {
 	return vdb.db.Close()
 }
+
+// Health reports whether the database can serve operations.
+func (vdb *VectorDB) Health(ctx context.Context) error { return vdb.db.Health(ctx) }
