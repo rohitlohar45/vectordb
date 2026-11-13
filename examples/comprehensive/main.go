@@ -7,7 +7,7 @@ import (
 	"math/rand"
 	"strings"
 
-	"rohitlohar45/vectordb/internal/db"
+	db "rohitlohar45/vectordb/pkg"
 )
 
 func main() {
@@ -102,7 +102,7 @@ func insertExampleVectors(vectorDB *db.VectorDB) {
 		if err != nil {
 			log.Printf("Failed to insert vector %s: %v", vector.ID, err)
 		} else {
-			fmt.Printf("✓ Inserted vector: %s (namespace: %s)\n", vector.ID, vector.Namespace)
+			fmt.Printf("Inserted vector: %s (namespace: %s)\n", vector.ID, vector.Namespace)
 		}
 	}
 }
@@ -183,7 +183,7 @@ func updateExample(vectorDB *db.VectorDB) {
 	if err != nil {
 		log.Printf("Failed to update vector: %v", err)
 	} else {
-		fmt.Printf("✓ Updated vector: %s\n", updatedVector.ID)
+		fmt.Printf("Updated vector: %s\n", updatedVector.ID)
 		fmt.Printf("  New metadata: %v\n", updatedVector.Metadata)
 	}
 }
@@ -197,7 +197,7 @@ func deleteExample(vectorDB *db.VectorDB) {
 	if err != nil {
 		log.Printf("Failed to delete vector: %v", err)
 	} else {
-		fmt.Printf("✓ Deleted vector: img2 from images namespace\n")
+		fmt.Printf("Deleted vector: img2 from images namespace\n")
 	}
 }
 
@@ -256,5 +256,5 @@ func advancedExamples(vectorDB *db.VectorDB) {
 			log.Printf("Batch insert failed for %s: %v", vector.ID, err)
 		}
 	}
-	fmt.Printf("✓ Inserted %d vectors in batch\n", len(vectors))
+	fmt.Printf("Inserted %d vectors in batch\n", len(vectors))
 }

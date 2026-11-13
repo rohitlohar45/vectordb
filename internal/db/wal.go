@@ -1,10 +1,10 @@
 package db
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -97,25 +97,17 @@ func (w *WAL) ReadAll() ([]*WALEntry, error) {
 	defer func() { _ = file.Close() }()
 
 	var entries []*WALEntry
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			continue
-		}
-
+	decoder := json.NewDecoder(file)
+	for {
 		var entry WALEntry
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal WAL entry: %w", err)
+		err := decoder.Decode(&entry)
+		if err == io.EOF {
+			break
 		}
-
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode WAL entry: %w", err)
+		}
 		entries = append(entries, &entry)
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("error reading WAL: %w", err)
 	}
 
 	return entries, nil

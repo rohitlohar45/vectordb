@@ -97,3 +97,35 @@ func TestValidationAndConcurrentClose(t *testing.T) {
 	_ = d.Close()
 	wg.Wait()
 }
+
+func TestDurableFailureRequiresRestart(t *testing.T) {
+	cfg := &Config{DataDir: t.TempDir(), DimensionSize: 2, IndexType: "brute", WALEnabled: true}
+	d, err := NewVectorDB(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a failed storage transaction after the WAL has been synced.
+	if err := d.storage.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := d.Insert(ctx, &Vector{ID: "pending", Data: []float32{1, 0}}); err == nil {
+		t.Fatal("failed storage write accepted")
+	}
+	if err := d.Health(ctx); err == nil {
+		t.Fatal("failed database remained healthy")
+	}
+	if err := d.Insert(ctx, &Vector{ID: "later", Data: []float32{0, 1}}); err == nil {
+		t.Fatal("write after durable failure accepted")
+	}
+	_ = d.Close()
+	d, err = NewVectorDB(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	results, err := d.Search(ctx, &SearchQuery{Vector: []float32{1, 0}, TopK: 10})
+	if err != nil || len(results) != 1 || results[0].Vector.ID != "pending" {
+		t.Fatalf("pending write lost: %v %v", results, err)
+	}
+}

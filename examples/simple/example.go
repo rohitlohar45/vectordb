@@ -6,7 +6,7 @@ import (
 	"log"
 	"math/rand"
 
-	"rohitlohar45/vectordb/internal/db"
+	db "rohitlohar45/vectordb/pkg"
 )
 
 func main() {

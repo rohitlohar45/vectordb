@@ -79,6 +79,9 @@ func (s *Storage) Load(id, namespace string) (*Vector, error) {
 		return nil, fmt.Errorf("failed to load vector: %w", err)
 	}
 
+	if vector == nil || vector.ID != id || vector.Namespace != namespace {
+		return nil, fmt.Errorf("vector not found")
+	}
 	return vector, nil
 }
 

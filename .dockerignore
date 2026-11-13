@@ -1,0 +1,12 @@
+.git
+.agents
+.codex
+.aws
+bin
+coverage.out
+*.prof
+*.log
+**/*_data
+data
+.env
+.env.*

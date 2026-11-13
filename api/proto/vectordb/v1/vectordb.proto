@@ -1,0 +1,139 @@
+// Draft schema; the server currently exposes HTTP only.
+syntax = "proto3";
+
+package vectordb.v1;
+
+option go_package = "rohitlohar45/vectordb/api/gen/vectordb/v1;vectordbv1";
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// VectorService provides RPC methods to interact with the vector database.
+service VectorService {
+  // Insert adds a new vector to the database.
+  rpc Insert(InsertRequest) returns (InsertResponse);
+
+  // BatchInsert adds multiple vectors to the database.
+  rpc BatchInsert(BatchInsertRequest) returns (BatchInsertResponse);
+
+  // Search performs vector similarity search.
+  rpc Search(SearchRequest) returns (SearchResponse);
+
+  // Update modifies an existing vector in the database.
+  rpc Update(UpdateRequest) returns (UpdateResponse);
+
+  // Delete removes a vector from the database by ID and namespace.
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+
+  // GetStats returns statistics about the vector database and indexes.
+  rpc GetStats(GetStatsRequest) returns (GetStatsResponse);
+
+  // HealthCheck checks the health and readiness of the service.
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+// Vector represents a vector with metadata, namespace, and timestamp.
+message Vector {
+  string id = 1;
+  repeated float data = 2;
+  google.protobuf.Struct metadata = 3;
+  string namespace = 4;
+  google.protobuf.Timestamp timestamp = 5;
+}
+
+// InsertRequest is the request message for inserting a single vector.
+message InsertRequest {
+  Vector vector = 1;
+}
+
+// InsertResponse is the response message for inserting a single vector.
+message InsertResponse {
+  bool success = 1;
+  string id = 2;
+  string message = 3;
+}
+
+// BatchInsertRequest is the request message for inserting multiple vectors.
+message BatchInsertRequest {
+  repeated Vector vectors = 1;
+}
+
+// BatchInsertResponse is the response message for inserting multiple vectors.
+message BatchInsertResponse {
+  bool success = 1;
+  int32 inserted_count = 2;
+  repeated string failed_ids = 3;
+  string message = 4;
+}
+
+// SearchRequest is the request message for vector similarity search.
+message SearchRequest {
+  repeated float vector = 1;
+  int32 top_k = 2;
+  string namespace = 3;
+  google.protobuf.Struct metadata_filter = 4;
+}
+
+// SearchResult represents a single matched vector and its distance metric.
+message SearchResult {
+  Vector vector = 1;
+  float distance = 2;
+}
+
+// SearchResponse is the response message containing search results.
+message SearchResponse {
+  repeated SearchResult results = 1;
+  int32 total_results = 2;
+}
+
+// UpdateRequest is the request message for updating an existing vector.
+message UpdateRequest {
+  Vector vector = 1;
+}
+
+// UpdateResponse is the response message for updating an existing vector.
+message UpdateResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+// DeleteRequest is the request message for deleting a vector by ID and namespace.
+message DeleteRequest {
+  string id = 1;
+  string namespace = 2;
+}
+
+// DeleteResponse is the response message for deleting a vector.
+message DeleteResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+// GetStatsRequest is the request message for retrieving database statistics.
+message GetStatsRequest {
+}
+
+// GetStatsResponse is the response message containing database statistics.
+message GetStatsResponse {
+  int64 vector_count = 1;
+  map<string, int64> namespace_count = 2;
+  int32 dimension_size = 3;
+  string index_type = 4;
+}
+
+// HealthCheckRequest is the request message for health checking.
+message HealthCheckRequest {
+  string service = 1;
+}
+
+// HealthCheckResponse is the response message for health checking.
+message HealthCheckResponse {
+  enum ServingStatus {
+    UNKNOWN = 0;
+    SERVING = 1;
+    NOT_SERVING = 2;
+    SERVICE_UNKNOWN = 3;
+  }
+  ServingStatus status = 1;
+  string message = 2;
+}

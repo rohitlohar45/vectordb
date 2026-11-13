@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	"rohitlohar45/vectordb/internal/db"
+	db "rohitlohar45/vectordb/pkg"
 )
 
 func main() {
@@ -56,7 +56,7 @@ func main() {
 		if err := vectorDB.Insert(ctx, v); err != nil {
 			log.Printf("Failed to insert %s: %v", v.ID, err)
 		} else {
-			fmt.Printf("✓ Inserted: %s\n", v.ID)
+			fmt.Printf("Inserted: %s\n", v.ID)
 		}
 	}
 
@@ -113,7 +113,7 @@ func main() {
 	if err := vectorDB.Update(ctx, updatedVector); err != nil {
 		log.Printf("Update failed: %v", err)
 	} else {
-		fmt.Printf("✓ Updated: %s\n", updatedVector.ID)
+		fmt.Printf("Updated: %s\n", updatedVector.ID)
 	}
 
 	// Test 5: Delete a vector
@@ -121,7 +121,7 @@ func main() {
 	if err := vectorDB.Delete(ctx, "test2", "test_ns"); err != nil {
 		log.Printf("Delete failed: %v", err)
 	} else {
-		fmt.Printf("✓ Deleted: test2\n")
+		fmt.Printf("Deleted: test2\n")
 	}
 
 	// Test 6: Final search
@@ -145,7 +145,7 @@ func main() {
 	fmt.Printf("  Dimension size: %d\n", stats.DimensionSize)
 	fmt.Printf("  Index type: %s\n", stats.IndexType)
 
-	fmt.Println("\n✓ All tests completed!")
+	fmt.Println("\nAll tests completed!")
 }
 
 // generateVector creates a vector with a specific pattern for testing

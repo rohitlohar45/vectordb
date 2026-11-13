@@ -1,0 +1,39 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.10'
+          cache: true
+      - run: make check test build security
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: vectordb:ci
+          build-args: VERSION=${{ github.sha }}
+      - name: Container smoke test
+        env:
+          VECTORDB_API_TOKEN: ci-smoke-token
+        run: |
+          docker run -d --name vectordb-ci -p 127.0.0.1:18080:8080 -e VECTORDB_API_TOKEN vectordb:ci
+          trap 'docker logs vectordb-ci; docker rm -f vectordb-ci' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/readyz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18080/readyz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/stats)" = 401
+          curl -fsS -H "Authorization: Bearer $VECTORDB_API_TOKEN" http://127.0.0.1:18080/api/v1/stats

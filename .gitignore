@@ -1,1 +1,10 @@
 vectordb_data/
+
+bin/
+coverage.out
+*.prof
+data/
+*.log
+*_data/
+.env
+.env.*

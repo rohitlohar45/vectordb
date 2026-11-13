@@ -1,248 +1,78 @@
 # VectorDB
 
-A simple vector database implementation in Go with support for similarity search, metadata filtering, and persistence.
+A single-node vector database in Go with persistent storage, cosine search,
+metadata filters, and an HTTP API. HNSW is approximate; `brute` gives exact results.
+Both indexes are held in memory and rebuilt from disk at startup.
 
-## Features
+## Run
 
-- **Vector Similarity Search**: Find similar vectors using HNSW or brute force indexing
-- **Metadata Filtering**: Filter search results based on metadata conditions
-- **Namespace Support**: Organize vectors into different namespaces
-- **Persistence**: Store vectors on disk with WAL (Write-Ahead Log) support
-- **Thread-Safe**: Concurrent access support with proper locking
+Use Go 1.26.10 or newer.
 
-## Quick Start
-
-### 1. Run the comprehensive example:
-
-```bash
-go run examples/comprehensive/main.go
+```sh
+make build
+./bin/vectordb-server --dimension 3 --data-dir ./data
 ```
 
-### 2. Run the test script:
+The default address is `127.0.0.1:8080`. WAL is enabled by default. To listen on
+other interfaces, set `VECTORDB_API_TOKEN` and use `--http-addr :8080`.
+Use TLS (`--tls-cert` and `--tls-key`) or a trusted TLS reverse proxy for remote access.
 
-```bash
-go run examples/test/test_vectordb.go
+```sh
+curl -X POST localhost:8080/api/v1/vectors \
+  -d '{"id":"one","namespace":"docs","data":[1,0,0],"metadata":{"kind":"note"}}'
+curl -X POST localhost:8080/api/v1/vectors/search \
+  -d '{"vector":[1,0,0],"top_k":5,"namespace":"docs","metadata_filter":{"kind":"note"}}'
 ```
 
-### 3. Run the simple example:
+When a token is configured, add `Authorization: Bearer <token>` to API and metrics
+requests. `/healthz` and `/readyz` are public probes.
 
-```bash
-go run examples/simple/example.go
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/v1/vectors` | Insert or replace a vector |
+| PUT | `/api/v1/vectors/{id}` | Insert or replace, with ID from the URL |
+| POST | `/api/v1/vectors/search` | Search; lower distance is closer |
+| DELETE | `/api/v1/vectors/{id}?namespace=docs` | Delete within one namespace |
+| GET | `/api/v1/stats` | Index statistics |
+| GET | `/metrics` | Prometheus request, authentication, and vector metrics |
+
+IDs are unique within a namespace. Omitting the search namespace searches all
+namespaces; omitting the delete namespace targets the empty namespace. Metadata
+supports equality, `$eq`, `$ne`, `$exists`, and `$nexists`. Numeric values are
+normalized through JSON. Vectors must contain finite numbers and match the
+configured dimension. HTTP requests are limited to 1 MiB and `top_k` to 1000
+(default 10). gRPC is not implemented.
+
+## Container and configuration
+
+```sh
+export VECTORDB_API_TOKEN="$(openssl rand -hex 32)"
+docker compose up --build -d
 ```
 
-## Usage
+Compose binds the host port to loopback and stores data in a named volume.
+Keep the token in your deployment secret manager. Environment settings:
+`VECTORDB_DATA_DIR`, `VECTORDB_HTTP_ADDR`, `VECTORDB_DIMENSION`,
+`VECTORDB_INDEX_TYPE`, `VECTORDB_WAL`, `VECTORDB_API_TOKEN`,
+`VECTORDB_TLS_CERT`, `VECTORDB_TLS_KEY`, `VECTORDB_LOG_LEVEL`,
+`VECTORDB_LOG_FORMAT`. CLI flags override equivalent environment settings.
 
-### Basic Setup
+## Library and maintenance
 
-```go
-import "./internal/db"
+Import `rohitlohar45/vectordb/pkg` (package name `vectordb`). Create a database
+with `NewVectorDB(&vectordb.Config{DataDir: "./data", DimensionSize: 3,
+WALEnabled: true})`, pass a context to operations, and call `Close` at shutdown.
+See `examples/simple` for a complete example.
 
-// Create configuration
-config := &db.Config{
-    DataDir:       "./data",
-    WALEnabled:    true,
-    IndexType:     "hnsw", // or "brute"
-    DimensionSize: 128,
-}
-
-// Initialize VectorDB
-vectorDB, err := db.NewVectorDB(config)
-if err != nil {
-    log.Fatal(err)
-}
-defer vectorDB.Close()
+```sh
+make test
+make check
+make security
 ```
 
-### Inserting Vectors
-
-```go
-vector := &db.Vector{
-    ID:        "unique_id",
-    Data:      []float32{0.1, 0.2, 0.3, ...}, // Your vector data
-    Metadata:  map[string]interface{}{
-        "category": "technology",
-        "author":   "john",
-        "year":     2023,
-    },
-    Namespace: "documents",
-}
-
-err := vectorDB.Insert(ctx, vector)
-```
-
-### Searching Vectors
-
-```go
-// Basic similarity search
-query := &db.SearchQuery{
-    Vector:    []float32{0.1, 0.2, 0.3, ...}, // Query vector
-    TopK:      10,                             // Number of results
-    Namespace: "documents",
-}
-
-results, err := vectorDB.Search(ctx, query)
-```
-
-### Metadata Filtering
-
-```go
-// Search with metadata filter
-query := &db.SearchQuery{
-    Vector:    []float32{0.1, 0.2, 0.3, ...},
-    TopK:      10,
-    Namespace: "documents",
-    MetadataFilter: map[string]interface{}{
-        "category": "technology",
-        "year":     2023,
-    },
-}
-
-results, err := vectorDB.Search(ctx, query)
-```
-
-### Advanced Metadata Queries
-
-```go
-// Complex metadata filtering with operators
-query := &db.SearchQuery{
-    Vector:    []float32{0.1, 0.2, 0.3, ...},
-    TopK:      10,
-    Namespace: "documents",
-    MetadataFilter: map[string]interface{}{
-        "year": map[string]interface{}{
-            "$gte": 2023, // Greater than or equal
-        },
-        "category": "technology",
-    },
-}
-```
-
-### Updating Vectors
-
-```go
-updatedVector := &db.Vector{
-    ID:        "existing_id",
-    Data:      []float32{0.4, 0.5, 0.6, ...}, // New vector data
-    Metadata:  map[string]interface{}{
-        "category": "updated_category",
-        "modified": true,
-    },
-    Namespace: "documents",
-}
-
-err := vectorDB.Update(ctx, updatedVector)
-```
-
-### Deleting Vectors
-
-```go
-err := vectorDB.Delete(ctx, "vector_id", "namespace")
-```
-
-### Getting Statistics
-
-```go
-stats := vectorDB.GetStats()
-fmt.Printf("Total vectors: %d\n", stats.VectorCount)
-fmt.Printf("Namespaces: %v\n", stats.NamespaceCount)
-```
-
-## Configuration Options
-
-- **DataDir**: Directory to store data files
-- **WALEnabled**: Enable Write-Ahead Logging for durability
-- **IndexType**: "hnsw" for approximate search or "brute" for exact search
-- **DimensionSize**: Size of vector dimensions
-
-## Metadata Query Operators
-
-- `$eq`: Equality (default)
-- `$ne`: Not equal
-- `$exists`: Field exists (value should be boolean)
-- `$nexists`: Field does not exist
-
-## Examples
-
-See `examples/comprehensive/main.go` for comprehensive examples including:
-- Basic vector operations
-- Metadata filtering
-- Batch operations
-- Complex queries
-- Error handling
-
-See `examples/test/test_vectordb.go` for a focused test script that demonstrates:
-- Insert, search, update, delete operations
-- Metadata filtering
-- Database statistics
-- Step-by-step testing workflow
-
-See `examples/simple/example.go` for a quick start example.
-
-## My TODO: Stuff I Wanna Improve in VectorDB
-
-### 1. Make It Faster & Less Laggy
-- [ ] **Fix that slow startup**: Right now it loads everything into memory at boot, which sucks for big datasets. I need lazy loading or incremental stuff, maybe memory-mapped files and some caching.
-- [ ] **Speed up distance calcs**: Cosine similarity is too slow for high dims. Gonna try SIMD with gonum/blas, pre-normalize vectors, and add options for different metrics like L2.
-- [ ] **Add caching and better indexes**: LRU cache for searches, and new index types like IVF or PQ to make searches way faster without losing accuracy.
-- [ ] **Async everything**: Use goroutines to batch inserts/updates in the background, so it doesn't block the main thread.
-
-### 2. Add Cool Features
-- [ ] **Better metadata filtering**: Make it handle complex queries, like ranges or fuzzy matches on metadata. Stuff like "type:image AND lang:en" would be awesome.
-- [ ] **Hybrid search**: Mix vector similarity with metadata scoring for more flexible results, maybe with weights.
-- [ ] **Go distributed**: Sharding by namespace and some basic replication with Raft, so it can scale to multiple nodes.
-- [ ] **API upgrades**: Batch ops, vector compression, and interfaces for plugging in custom embeddings.
-
-### 3. Clean Up the Code & Test It
-- [ ] **More tests and benchmarks**: Get to 100% coverage, add integration tests, and benchmark latency on different sizes – wanna see those numbers drop.
-- [ ] **Better errors and monitoring**: Ditch basic logs for zap, add Prometheus metrics and OpenTelemetry tracing, maybe a /metrics endpoint.
-- [ ] **Make it modular**: Use interfaces and DI for swappable storage/index backends, so it's easier to maintain.
-
-### 4. Make It Open-Source Ready
-- [ ] **Docs and examples**: Godoc for API, some tutorials like "Build Your Own Vector App", and diagrams in a docs folder.
-- [ ] **CI/CD and packaging**: GitHub Actions for tests, Docker stuff for easy setup.
-
-### My Plan
-- **Start with**: Fixing startup and speeding up calcs – quick wins.
-- **Track progress**: Use pprof and benchmarks, aim for 10x faster searches.
-- **Learn from**: HNSW papers, "Designing Data-Intensive Apps".
-
-Feel free to suggest or contribute if you're reading this!
-
-## File Structure
-
-```
-vectordb/
-├── examples/           # Example applications
-│   ├── comprehensive/  # Comprehensive examples
-│   │   └── main.go
-│   ├── test/          # Test script
-│   │   └── test_vectordb.go
-│   └── simple/        # Quick start example
-│       └── example.go
-├── README.md          # This file
-├── go.mod             # Go module file
-├── go.sum             # Go dependencies
-└── internal/db/       # Core database implementation
-    ├── db.go          # Main database orchestrator
-    ├── index.go       # Vector indexing (HNSW, Brute Force)
-    ├── metadata.go    # Metadata filtering engine
-    ├── storage.go     # Persistent storage
-    ├── types.go       # Data structures
-    └── wal.go         # Write-Ahead Log
-```
-
-## Building and Running
-
-```bash
-# Initialize Go module (if not already done)
-go mod init vectordb
-
-# Run examples
-go run examples/comprehensive/main.go    # Comprehensive examples
-go run examples/test/test_vectordb.go    # Test script
-go run examples/simple/example.go        # Simple example
-
-# Build executable
-go build -o vectordb examples/comprehensive/main.go
-./vectordb
-```
+Run one process per data directory. Keep the same dimension on restart. Back up
+the entire data directory while the server is stopped; restore into an empty
+directory and verify `/readyz` and vector counts. A durable write error makes the
+database unavailable until restart and WAL recovery. A failed or interrupted
+write may have committed; retry inserts/deletes using the same namespace and ID.
+Test restore procedures and size memory/latency for your workload before rollout.
