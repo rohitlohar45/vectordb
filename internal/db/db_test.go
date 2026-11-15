@@ -129,3 +129,47 @@ func TestDurableFailureRequiresRestart(t *testing.T) {
 		t.Fatalf("pending write lost: %v %v", results, err)
 	}
 }
+
+func TestBatchValidationAndConcurrentWrites(t *testing.T) {
+	d, err := NewVectorDB(&Config{DataDir: t.TempDir(), DimensionSize: 2, WALEnabled: true, Shards: 4, IndexType: "brute"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := context.Background()
+	if err := d.BatchInsert(ctx, []*Vector{{ID: "good", Data: []float32{1, 0}}, {ID: "bad", Data: []float32{1}}}); err == nil {
+		t.Fatal("invalid batch accepted")
+	}
+	if d.GetStats().VectorCount != 0 {
+		t.Fatal("invalid batch partially applied")
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if err := d.BatchInsert(ctx, []*Vector{{ID: fmt.Sprint(i), Data: []float32{1, 0}}, {ID: fmt.Sprint(i), Namespace: "other", Data: []float32{0, 1}}}); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if d.GetStats().VectorCount != 64 {
+		t.Fatal("concurrent write lost")
+	}
+	results, err := d.Search(ctx, &SearchQuery{Vector: []float32{1, 0}, TopK: 32})
+	if err != nil || len(results) != 32 {
+		t.Fatalf("merge: %d %v", len(results), err)
+	}
+	for _, r := range results {
+		if r.Vector.Namespace != "" {
+			t.Fatal("wrong global top-k")
+		}
+	}
+	if err := d.BatchDelete(ctx, []string{"0", "1"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if d.GetStats().VectorCount != 62 {
+		t.Fatal("batch delete crossed namespace")
+	}
+}

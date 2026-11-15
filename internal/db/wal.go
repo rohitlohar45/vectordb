@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -63,27 +64,42 @@ func NewWAL(walDir string) (*WAL, error) {
 	return wal, nil
 }
 
-func (w *WAL) Append(entry *WALEntry) error {
+func entryChecksum(entry *WALEntry) uint32 {
+	copy := *entry
+	copy.Checksum = 0
+	data, _ := json.Marshal(&copy)
+	return crc32.ChecksumIEEE(data)
+}
+func (w *WAL) Append(entry *WALEntry) error { return w.AppendBatch([]*WALEntry{entry}) }
+func (w *WAL) AppendBatch(entries []*WALEntry) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-
-	entry.ID = w.entryID
-	w.entryID++
-
-	data, err := json.Marshal(entry)
+	var buffer bytes.Buffer
+	for _, entry := range entries {
+		entry.ID = w.entryID
+		w.entryID++
+		entry.Version = 1
+		entry.Checksum = entryChecksum(entry)
+		data, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		buffer.Write(data)
+		buffer.WriteByte('\n')
+	}
+	if _, err := w.file.Write(buffer.Bytes()); err != nil {
+		return err
+	}
+	return w.file.Sync()
+}
+func (w *WAL) Size() int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	info, err := w.file.Stat()
 	if err != nil {
-		return fmt.Errorf("failed to marshal WAL entry: %w", err)
+		return 0
 	}
-
-	if _, err := w.file.Write(append(data, '\n')); err != nil {
-		return fmt.Errorf("failed to write WAL entry: %w", err)
-	}
-
-	if err := w.file.Sync(); err != nil {
-		return fmt.Errorf("failed to sync WAL: %w", err)
-	}
-
-	return nil
+	return info.Size()
 }
 
 func (w *WAL) ReadAll() ([]*WALEntry, error) {
@@ -106,6 +122,9 @@ func (w *WAL) ReadAll() ([]*WALEntry, error) {
 		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode WAL entry: %w", err)
+		}
+		if entry.Version > 1 || entry.Version == 1 && entry.Checksum != entryChecksum(&entry) {
+			return nil, fmt.Errorf("WAL checksum mismatch at entry %d", entry.ID)
 		}
 		entries = append(entries, &entry)
 	}

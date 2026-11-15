@@ -367,3 +367,27 @@ func (me *MetadataEngine) convertToHashableKey(value interface{}) interface{} {
 	}
 	return string(data)
 }
+
+func ValidateFilter(filter map[string]interface{}) error {
+	for field, value := range filter {
+		if field == "" {
+			return fmt.Errorf("%w: metadata field cannot be empty", ErrInvalidArgument)
+		}
+		if condition, ok := value.(map[string]interface{}); ok {
+			op, v, err := parseQueryCondition(condition)
+			if err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidArgument, err)
+			}
+			switch op {
+			case "eq", "ne":
+			case "exists", "nexists":
+				if _, ok := v.(bool); !ok {
+					return fmt.Errorf("%w: existence filters require a boolean", ErrInvalidArgument)
+				}
+			default:
+				return fmt.Errorf("%w: unsupported filter operator %q", ErrInvalidArgument, op)
+			}
+		}
+	}
+	return nil
+}

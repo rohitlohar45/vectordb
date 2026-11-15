@@ -210,3 +210,17 @@ func cosineSimilarity(a, b []float32) float32 {
 	similarity := dotProduct / (math.Sqrt(normA) * math.Sqrt(normB))
 	return float32(1 - math.Max(-1, math.Min(1, similarity)))
 }
+
+func NewTunedHNSWIndex(config Config) *HNSWIndex {
+	cfg := hnsw.DefaultConfig(config.DimensionSize)
+	if config.HNSWM > 0 {
+		cfg.M = config.HNSWM
+	}
+	if config.EfConstruction > 0 {
+		cfg.EfConstruction = config.EfConstruction
+	}
+	if config.EfSearch > 0 {
+		cfg.EfSearch = config.EfSearch
+	}
+	return &HNSWIndex{index: hnsw.NewIndex(cfg), dimension: config.DimensionSize}
+}

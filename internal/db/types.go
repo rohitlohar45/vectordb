@@ -25,6 +25,8 @@ type SearchQuery struct {
 }
 
 type WALEntry struct {
+	Version   int       `json:"version,omitempty"`
+	Checksum  uint32    `json:"checksum,omitempty"`
 	ID        uint64    `json:"id"`
 	Operation string    `json:"operation"`
 	Vector    *Vector   `json:"vector"`

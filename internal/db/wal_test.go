@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -62,5 +63,30 @@ func TestWALRecovery(t *testing.T) {
 	defer d.Close()
 	if d.GetStats().VectorCount != 1 {
 		t.Fatal("replayed data not persisted")
+	}
+}
+
+func TestWALDetectsCorruption(t *testing.T) {
+	dir := t.TempDir()
+	w, err := NewWAL(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Append(&WALEntry{Operation: "INSERT", Vector: &Vector{ID: "one", Data: []float32{1, 0}}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	path := filepath.Join(dir, "wal.log")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte(`"one"`), []byte(`"two"`), 1)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := NewWAL(dir); err == nil {
+		_ = w.Close()
+		t.Fatal("corrupt record accepted")
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 
 	"github.com/dgraph-io/badger/v3"
 )
@@ -13,7 +12,6 @@ import (
 type Storage struct {
 	db   *badger.DB
 	path string
-	mu   sync.RWMutex
 }
 
 func NewStorage(dataDir string) (*Storage, error) {
@@ -37,8 +35,6 @@ func NewStorage(dataDir string) (*Storage, error) {
 }
 
 func (s *Storage) Store(vector *Vector) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	data, err := json.Marshal(vector)
 	if err != nil {
@@ -55,8 +51,6 @@ func (s *Storage) Store(vector *Vector) error {
 }
 
 func (s *Storage) Load(id, namespace string) (*Vector, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 
 	var vector *Vector
 	key := []byte(vectorKey(namespace, id))
@@ -86,8 +80,6 @@ func (s *Storage) Load(id, namespace string) (*Vector, error) {
 }
 
 func (s *Storage) LoadAll() ([]*Vector, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 
 	var vectors []*Vector
 
@@ -122,8 +114,6 @@ func (s *Storage) LoadAll() ([]*Vector, error) {
 }
 
 func (s *Storage) Delete(id, namespace string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return s.db.Update(func(txn *badger.Txn) error {
 		if err := deleteLegacy(txn, id, namespace); err != nil {
 			return err
@@ -154,4 +144,31 @@ func deleteLegacy(txn *badger.Txn, id, namespace string) error {
 
 func (s *Storage) Close() error {
 	return s.db.Close()
+}
+
+func (s *Storage) Apply(entries []*WALEntry) error {
+	batch := s.db.NewWriteBatch()
+	defer batch.Cancel()
+	for _, e := range entries {
+		v := e.Vector
+		// Remove legacy records using the same identity checks as single writes.
+		if err := s.db.Update(func(txn *badger.Txn) error { return deleteLegacy(txn, v.ID, v.Namespace) }); err != nil {
+			return err
+		}
+		var err error
+		key := []byte(vectorKey(v.Namespace, v.ID))
+		if e.Operation == "DELETE" {
+			err = batch.Delete(key)
+		} else {
+			var data []byte
+			data, err = json.Marshal(v)
+			if err == nil {
+				err = batch.Set(key, data)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return batch.Flush()
 }

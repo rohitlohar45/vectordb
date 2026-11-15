@@ -1,162 +1,71 @@
+// Package vectordb exposes the embedded vector database API.
 package vectordb
 
 import (
 	"context"
-	"fmt"
-	"time"
-
 	"rohitlohar45/vectordb/internal/db"
 )
 
-// VectorDB is the public interface for the vector database
-type VectorDB struct {
-	db *db.VectorDB
-}
+type Config = db.Config
+type Vector = db.Vector
+type SearchQuery = db.SearchQuery
+type SearchResult = db.SearchResult
+type IndexStats = db.IndexStats
 
-// Config holds database configuration
-type Config struct {
-	DataDir       string `json:"data_dir"`
-	WALEnabled    bool   `json:"wal_enabled"`
-	IndexType     string `json:"index_type"` // "hnsw" or "brute"
-	DimensionSize int    `json:"dimension_size"`
-}
+var (
+	ErrInvalidArgument   = db.ErrInvalidArgument
+	ErrDimensionMismatch = db.ErrDimensionMismatch
+	ErrDatabaseClosed    = db.ErrDatabaseClosed
+	ErrUnavailable       = db.ErrUnavailable
+	ErrNotFound          = db.ErrNotFound
+	ErrResourceExhausted = db.ErrResourceExhausted
+)
 
-// Vector represents a vector with metadata and ID
-type Vector struct {
-	ID        string                 `json:"id"`
-	Data      []float32              `json:"data"`
-	Metadata  map[string]interface{} `json:"metadata"`
-	Namespace string                 `json:"namespace"`
-	Timestamp time.Time              `json:"timestamp"`
-}
+type VectorDB struct{ db *db.VectorDB }
 
-// SearchResult represents a search result with distance
-type SearchResult struct {
-	Vector   *Vector `json:"vector"`
-	Distance float32 `json:"distance"`
-}
-
-// SearchQuery represents parameters for vector search
-type SearchQuery struct {
-	Vector         []float32              `json:"vector"`
-	TopK           int                    `json:"top_k"`
-	Namespace      string                 `json:"namespace"`
-	MetadataFilter map[string]interface{} `json:"metadata_filter"`
-}
-
-// IndexStats represents statistics about the index
-type IndexStats struct {
-	VectorCount    int            `json:"vector_count"`
-	NamespaceCount map[string]int `json:"namespace_count"`
-	DimensionSize  int            `json:"dimension_size"`
-	IndexType      string         `json:"index_type"`
-}
-
-// NewVectorDB creates a new vector database instance
 func NewVectorDB(config *Config) (*VectorDB, error) {
-	if config == nil {
-		return nil, fmt.Errorf("config is required")
-	}
-	internalConfig := &db.Config{
-		DataDir:       config.DataDir,
-		WALEnabled:    config.WALEnabled,
-		IndexType:     config.IndexType,
-		DimensionSize: config.DimensionSize,
-	}
-
-	internalDB, err := db.NewVectorDB(internalConfig)
+	d, err := db.NewVectorDB(config)
 	if err != nil {
 		return nil, err
 	}
-
-	return &VectorDB{db: internalDB}, nil
+	return &VectorDB{db: d}, nil
 }
-
-// Insert adds a new vector to the database
-func (vdb *VectorDB) Insert(ctx context.Context, vector *Vector) error {
-	if vector == nil {
-		return fmt.Errorf("vector is required")
-	}
-	internalVector := &db.Vector{
-		ID:        vector.ID,
-		Data:      vector.Data,
-		Metadata:  vector.Metadata,
-		Namespace: vector.Namespace,
-		Timestamp: vector.Timestamp,
-	}
-	return vdb.db.Insert(ctx, internalVector)
+func (d *VectorDB) Insert(ctx context.Context, v *Vector) error { return d.db.Insert(ctx, v) }
+func (d *VectorDB) Update(ctx context.Context, v *Vector) error { return d.db.Update(ctx, v) }
+func (d *VectorDB) Search(ctx context.Context, q *SearchQuery) ([]*SearchResult, error) {
+	return d.db.Search(ctx, q)
 }
+func (d *VectorDB) Delete(ctx context.Context, id, namespace string) error {
+	return d.db.Delete(ctx, id, namespace)
+}
+func (d *VectorDB) BatchInsert(ctx context.Context, v []*Vector) error {
+	return d.db.BatchInsert(ctx, v)
+}
+func (d *VectorDB) BatchDelete(ctx context.Context, ids []string, namespace string) error {
+	return d.db.BatchDelete(ctx, ids, namespace)
+}
+func (d *VectorDB) GetStats() *IndexStats                         { return d.db.GetStats() }
+func (d *VectorDB) Health(ctx context.Context) error              { return d.db.Health(ctx) }
+func (d *VectorDB) WALSize() int64                                { return d.db.WALSize() }
+func (d *VectorDB) Close() error                                  { return d.db.Close() }
+func (d *VectorDB) Export(ctx context.Context) ([]*Vector, error) { return d.db.Export(ctx) }
 
-// Search performs vector similarity search
-func (vdb *VectorDB) Search(ctx context.Context, query *SearchQuery) ([]*SearchResult, error) {
-	if query == nil {
-		return nil, fmt.Errorf("query is required")
-	}
-	internalQuery := &db.SearchQuery{
-		Vector:         query.Vector,
-		TopK:           query.TopK,
-		Namespace:      query.Namespace,
-		MetadataFilter: query.MetadataFilter,
-	}
-
-	internalResults, err := vdb.db.Search(ctx, internalQuery)
+// Restore replaces contents from a snapshot. Call only while the node is offline.
+func (d *VectorDB) Restore(ctx context.Context, vectors []*Vector) error {
+	old, err := d.Export(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	results := make([]*SearchResult, 0, len(internalResults))
-	for _, result := range internalResults {
-
-		results = append(results, &SearchResult{
-			Vector: &Vector{
-				ID:        result.Vector.ID,
-				Data:      result.Vector.Data,
-				Metadata:  result.Vector.Metadata,
-				Namespace: result.Vector.Namespace,
-				Timestamp: result.Vector.Timestamp,
-			},
-			Distance: result.Distance,
-		})
+	for _, v := range old {
+		if err := d.Delete(ctx, v.ID, v.Namespace); err != nil {
+			return err
+		}
 	}
-
-	return results, nil
-}
-
-// Update modifies an existing vector
-func (vdb *VectorDB) Update(ctx context.Context, vector *Vector) error {
-	if vector == nil {
-		return fmt.Errorf("vector is required")
+	for start := 0; start < len(vectors); start += 1000 {
+		end := min(start+1000, len(vectors))
+		if err := d.BatchInsert(ctx, vectors[start:end]); err != nil {
+			return err
+		}
 	}
-	internalVector := &db.Vector{
-		ID:        vector.ID,
-		Data:      vector.Data,
-		Metadata:  vector.Metadata,
-		Namespace: vector.Namespace,
-		Timestamp: vector.Timestamp,
-	}
-	return vdb.db.Update(ctx, internalVector)
+	return nil
 }
-
-// Delete removes a vector from the database
-func (vdb *VectorDB) Delete(ctx context.Context, id, namespace string) error {
-	return vdb.db.Delete(ctx, id, namespace)
-}
-
-// GetStats returns database statistics
-func (vdb *VectorDB) GetStats() *IndexStats {
-	internalStats := vdb.db.GetStats()
-	return &IndexStats{
-		VectorCount:    internalStats.VectorCount,
-		NamespaceCount: internalStats.NamespaceCount,
-		DimensionSize:  internalStats.DimensionSize,
-		IndexType:      internalStats.IndexType,
-	}
-}
-
-// Close gracefully shuts down the database
-func (vdb *VectorDB) Close() error {
-	return vdb.db.Close()
-}
-
-// Health reports whether the database can serve operations.
-func (vdb *VectorDB) Health(ctx context.Context) error { return vdb.db.Health(ctx) }
