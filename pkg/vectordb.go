@@ -3,6 +3,8 @@ package vectordb
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"rohitlohar45/vectordb/internal/db"
 )
 
@@ -69,3 +71,13 @@ func (d *VectorDB) Restore(ctx context.Context, vectors []*Vector) error {
 	}
 	return nil
 }
+func ValidateVector(v *Vector, dimension int) error {
+	if err := db.ValidateVector(v, dimension); err != nil {
+		return err
+	}
+	if _, err := json.Marshal(v.Metadata); err != nil {
+		return fmt.Errorf("%w: invalid metadata", ErrInvalidArgument)
+	}
+	return nil
+}
+func ValidateDelete(ids []string, namespace string) error { return db.ValidateDelete(ids, namespace) }

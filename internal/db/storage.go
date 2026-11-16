@@ -14,12 +14,33 @@ type Storage struct {
 	path string
 }
 
-func NewStorage(dataDir string) (*Storage, error) {
+func NewStorage(dataDir string) (*Storage, error) { return NewStorageWithConfig(dataDir, Config{}) }
+func NewStorageWithConfig(dataDir string, cfg Config) (*Storage, error) {
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create data directory: %w", err)
 	}
 
 	opts := badger.DefaultOptions(filepath.Join(dataDir, "badger"))
+	if cfg.BlockCacheBytes < 0 || cfg.IndexCacheBytes < 0 || cfg.MemTableBytes < 0 || cfg.ValueLogFileBytes < 0 {
+		return nil, fmt.Errorf("invalid storage cache sizes")
+	}
+	if cfg.BlockCacheBytes == 0 {
+		cfg.BlockCacheBytes = 32 << 20
+	}
+	if cfg.IndexCacheBytes == 0 {
+		cfg.IndexCacheBytes = 16 << 20
+	}
+	if cfg.MemTableBytes == 0 {
+		cfg.MemTableBytes = 16 << 20
+	}
+	if cfg.ValueLogFileBytes == 0 {
+		cfg.ValueLogFileBytes = 64 << 20
+	}
+	opts.BlockCacheSize = cfg.BlockCacheBytes
+	opts.IndexCacheSize = cfg.IndexCacheBytes
+	opts.MemTableSize = cfg.MemTableBytes
+	opts.ValueLogFileSize = cfg.ValueLogFileBytes
+	opts.NumMemtables = 3
 	opts.Logger = nil
 	opts.SyncWrites = true
 

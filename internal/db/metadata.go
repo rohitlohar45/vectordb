@@ -221,36 +221,33 @@ func (me *MetadataEngine) applyCondition(field, op string, value interface{}, ma
 			matches[id] = struct{}{}
 		}
 
-	case "exists": // Field exists
-		if bVal, ok := value.(bool); ok && bVal {
-			if fieldValues, ok := me.fieldIndex[field]; ok {
-				for _, vectorIDs := range fieldValues {
-					for _, id := range vectorIDs {
-						matches[id] = struct{}{}
-					}
-				}
-			}
+	case "gt", "gte", "lt", "lte":
+		threshold, ok := numericValue(value)
+		if !ok {
+			return
 		}
-	case "nexists": // Field does not exist
-		// This is more complex as it requires iterating through all metadata and checking absence.
-		// For simplicity, this implementation only considers vectors *not* in the fieldIndex for this field.
-		// A more robust solution might require iterating `metadataIndex`.
-
-		allVectorIDs := me.getAllVectorIDs()
-		existingFieldVectorIDs := make(map[string]struct{})
-		if fieldValues, ok := me.fieldIndex[field]; ok {
-			for _, vectorIDs := range fieldValues {
-				for _, id := range vectorIDs {
-					existingFieldVectorIDs[id] = struct{}{}
-				}
+		for id, fields := range me.metadataIndex {
+			number, ok := numericValue(fields[field])
+			if !ok {
+				continue
 			}
-		}
-
-		for _, id := range allVectorIDs {
-			if _, exists := existingFieldVectorIDs[id]; !exists {
+			match := op == "gt" && number > threshold || op == "gte" && number >= threshold || op == "lt" && number < threshold || op == "lte" && number <= threshold
+			if match {
 				matches[id] = struct{}{}
 			}
 		}
+	case "exists", "nexists":
+		want, _ := value.(bool)
+		if op == "nexists" {
+			want = !want
+		}
+		for id, fields := range me.metadataIndex {
+			_, exists := fields[field]
+			if exists == want {
+				matches[id] = struct{}{}
+			}
+		}
+
 	default:
 		fmt.Printf("Unsupported query operator: %s\n", op)
 	}
@@ -380,6 +377,10 @@ func ValidateFilter(filter map[string]interface{}) error {
 			}
 			switch op {
 			case "eq", "ne":
+			case "gt", "gte", "lt", "lte":
+				if _, ok := numericValue(v); !ok {
+					return fmt.Errorf("%w: range filters require a number", ErrInvalidArgument)
+				}
 			case "exists", "nexists":
 				if _, ok := v.(bool); !ok {
 					return fmt.Errorf("%w: existence filters require a boolean", ErrInvalidArgument)
@@ -390,4 +391,28 @@ func ValidateFilter(filter map[string]interface{}) error {
 		}
 	}
 	return nil
+}
+
+func numericValue(value interface{}) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, true
+	case float32:
+		return float64(v), true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case int32:
+		return float64(v), true
+	case uint:
+		return float64(v), true
+	case uint64:
+		return float64(v), true
+	case json.Number:
+		n, err := v.Float64()
+		return n, err == nil
+	default:
+		return 0, false
+	}
 }

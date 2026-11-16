@@ -3,25 +3,38 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
+	pb "rohitlohar45/vectordb/api/gen/vectordb/v1"
+	"rohitlohar45/vectordb/internal/auth"
+	"rohitlohar45/vectordb/internal/observability"
 	"rohitlohar45/vectordb/pkg"
 )
 
 // HTTPServer represents the HTTP REST and health server for VectorDB.
 type HTTPServer struct {
 	server   *http.Server
-	db       *vectordb.VectorDB
+	grpc     *grpc.Server
+	policy   *auth.Policy
+	metrics  *observability.Metrics
+	db       Backend
 	logger   *slog.Logger
 	cfg      *ServerConfig
 	ready    atomic.Bool
@@ -46,7 +59,7 @@ type errorResponse struct {
 }
 
 // NewHTTPServer creates a new configured HTTPServer instance.
-func NewHTTPServer(cfg *ServerConfig, db *vectordb.VectorDB, logger *slog.Logger) *HTTPServer {
+func NewHTTPServer(cfg *ServerConfig, db Backend, logger *slog.Logger) *HTTPServer {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -79,14 +92,55 @@ func NewHTTPServer(cfg *ServerConfig, db *vectordb.VectorDB, logger *slog.Logger
 		s.ready.Store(true)
 	}
 
+	keys := append([]auth.Key(nil), cfg.Keys...)
+	if cfg.APIToken != "" {
+		keys = append(keys, auth.Key{Name: "admin", Token: cfg.APIToken, Rate: cfg.RateLimit, Burst: cfg.RateBurst})
+	}
+	s.policy = auth.New(keys)
+	s.policy.EnableJWT(cfg.JWTSecret, cfg.JWTIssuer, cfg.JWTAudience, cfg.RateLimit, cfg.RateBurst)
+	s.metrics = observability.New(func() float64 {
+		if db == nil {
+			return 0
+		}
+		return float64(db.GetStats().VectorCount)
+	}, func() float64 {
+		if source, ok := db.(interface{ WALSize() int64 }); ok {
+			return float64(source.WALSize())
+		}
+		return 0
+	})
+	if source, ok := db.(interface {
+		ReplicationStats() (float64, float64, float64)
+	}); ok {
+		s.metrics.AddGauge("vectordb_replica_leader", "Whether this replica is the shard leader.", func() float64 { v, _, _ := source.ReplicationStats(); return v })
+		s.metrics.AddGauge("vectordb_replication_lag_entries", "Committed entries waiting to apply.", func() float64 { _, commit, applied := source.ReplicationStats(); return max(0, commit-applied) })
+	}
+	if db != nil {
+		s.db = &measuredBackend{Backend: db, metrics: s.metrics}
+	}
+	s.grpc = grpc.NewServer(grpc.StatsHandler(otelgrpc.NewServerHandler()), grpc.MaxRecvMsgSize(int(cfg.MaxBodyBytes)), grpc.MaxSendMsgSize(8<<20), grpc.MaxConcurrentStreams(128), grpc.UnaryInterceptor(s.unaryAuth), grpc.StreamInterceptor(s.streamAuth), grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: 5 * time.Minute, Time: 2 * time.Hour, Timeout: 20 * time.Second}))
+	service := &rpcService{backend: s.db, policy: s.policy}
+	pb.RegisterVectorServiceServer(s.grpc, service)
+	gateway := runtime.NewServeMux()
+	if err := pb.RegisterVectorServiceHandlerServer(context.Background(), gateway, service); err != nil {
+		panic(err)
+	}
 	mux := http.NewServeMux()
+	mux.Handle("/vectordb.v1.VectorService/", gateway)
 	s.registerRoutes(mux)
 
 	handler := loggingMiddleware(logger, recoveryMiddleware(logger, s.guard(mux)))
+	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
+			s.grpc.ServeHTTP(w, r)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
 
 	s.server = &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           handler,
+		Handler:           h2c.NewHandler(otelhttp.NewHandler(root, "vectordb.http"), &http2.Server{MaxConcurrentStreams: 128}),
 		ReadTimeout:       cfg.ReadTimeout,
 		ReadHeaderTimeout: 5 * time.Second,
 		MaxHeaderBytes:    16 * 1024,
@@ -108,6 +162,8 @@ func (s *HTTPServer) registerRoutes(mux *http.ServeMux) {
 	// VectorDB API endpoints
 	mux.HandleFunc("GET /api/v1/stats", s.handleStats)
 	mux.HandleFunc("POST /api/v1/vectors/search", s.handleSearch)
+	mux.HandleFunc("POST /api/v1/vectors/batch", s.handleBatchInsert)
+	mux.HandleFunc("POST /api/v1/vectors/batch-delete", s.handleBatchDelete)
 	mux.HandleFunc("POST /api/v1/vectors", s.handleInsert)
 	mux.HandleFunc("DELETE /api/v1/vectors/{id}", s.handleDelete)
 	mux.HandleFunc("DELETE /api/v1/vectors", s.handleDeleteMissingID)
@@ -117,6 +173,17 @@ func (s *HTTPServer) registerRoutes(mux *http.ServeMux) {
 func (s *HTTPServer) Start() error {
 	if err := s.cfg.Validate(); err != nil {
 		return err
+	}
+	if s.cfg.TLSCAFile != "" {
+		data, err := os.ReadFile(s.cfg.TLSCAFile)
+		if err != nil {
+			return err
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(data) {
+			return errors.New("invalid TLS client CA")
+		}
+		s.server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, ClientCAs: roots, ClientAuth: tls.RequireAndVerifyClientCert}
 	}
 	s.logger.Info("HTTP server starting", "addr", s.server.Addr)
 	if s.cfg.TLSCertFile != "" && s.cfg.TLSKeyFile != "" {
@@ -130,6 +197,13 @@ func (s *HTTPServer) Start() error {
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.ready.Store(false)
 	s.logger.Info("shutting down HTTP server")
+	stopped := make(chan struct{})
+	go func() { s.grpc.GracefulStop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		s.grpc.Stop()
+	}
 	err := s.server.Shutdown(ctx)
 	if err != nil {
 		_ = s.server.Close()
@@ -188,7 +262,7 @@ func (s *HTTPServer) handleStats(w http.ResponseWriter, r *http.Request) {
 
 // handleInsert handles inserting a new vector.
 func (s *HTTPServer) handleInsert(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil || s.db.Health(r.Context()) != nil {
+	if s.db == nil {
 		writeError(w, http.StatusServiceUnavailable, "database is not initialized")
 		return
 	}
@@ -198,6 +272,9 @@ func (s *HTTPServer) handleInsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !authorizeHTTP(w, r, vec.Namespace, true, false) {
+		return
+	}
 	if strings.TrimSpace(vec.ID) == "" {
 		writeError(w, http.StatusBadRequest, "vector 'id' is required")
 		return
@@ -209,12 +286,8 @@ func (s *HTTPServer) handleInsert(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.db.Insert(r.Context(), &vec); err != nil {
-		s.logger.Error("failed to insert vector", "id", vec.ID, "error", err)
-		if strings.Contains(err.Error(), "dimension mismatch") {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to insert vector")
+		s.logger.Error("database operation failed", "error", err)
+		writeBackendError(w, err)
 		return
 	}
 
@@ -226,7 +299,7 @@ func (s *HTTPServer) handleInsert(w http.ResponseWriter, r *http.Request) {
 
 // handleSearch handles vector similarity search requests.
 func (s *HTTPServer) handleSearch(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil || s.db.Health(r.Context()) != nil {
+	if s.db == nil {
 		writeError(w, http.StatusServiceUnavailable, "database is not initialized")
 		return
 	}
@@ -236,6 +309,9 @@ func (s *HTTPServer) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !authorizeHTTP(w, r, query.Namespace, false, false) {
+		return
+	}
 	if len(query.Vector) == 0 {
 		writeError(w, http.StatusBadRequest, "query 'vector' cannot be empty")
 		return
@@ -251,12 +327,8 @@ func (s *HTTPServer) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	results, err := s.db.Search(r.Context(), &query)
 	if err != nil {
-		s.logger.Error("failed to search vectors", "error", err)
-		if strings.Contains(err.Error(), "dimension mismatch") {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "search failed")
+		s.logger.Error("search failed", "error", err)
+		writeBackendError(w, err)
 		return
 	}
 
@@ -273,7 +345,7 @@ func (s *HTTPServer) handleSearch(w http.ResponseWriter, r *http.Request) {
 // handleDelete handles vector deletion requests.
 // Supports path parameter extracting ID manually with fallback to r.PathValue.
 func (s *HTTPServer) handleDelete(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil || s.db.Health(r.Context()) != nil {
+	if s.db == nil {
 		writeError(w, http.StatusServiceUnavailable, "database is not initialized")
 		return
 	}
@@ -298,10 +370,13 @@ func (s *HTTPServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	namespace := r.URL.Query().Get("namespace")
+	if !authorizeHTTP(w, r, namespace, true, false) {
+		return
+	}
 
 	if err := s.db.Delete(r.Context(), id, namespace); err != nil {
-		s.logger.Error("failed to delete vector", "id", id, "namespace", namespace, "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to delete vector")
+		s.logger.Error("database operation failed", "error", err)
+		writeBackendError(w, err)
 		return
 	}
 
@@ -405,17 +480,21 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests.Add(1)
 		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
-			if s.cfg.APIToken != "" {
-				expected := sha256.Sum256([]byte("Bearer " + s.cfg.APIToken))
-				actual := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-				if subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 {
-					s.failures.Add(1)
-					w.Header().Set("WWW-Authenticate", "Bearer")
-					writeError(w, http.StatusUnauthorized, "unauthorized")
+			ctx, err := s.policy.Authenticate(r.Context(), r.Header.Get("Authorization"))
+			if err != nil {
+				s.failures.Add(1)
+				writeAuthError(w, err)
+				return
+			}
+			r = r.WithContext(ctx)
+			if r.URL.Path == "/api/v1/stats" || r.URL.Path == "/metrics" {
+				if !authorizeHTTP(w, r, "", false, true) {
 					return
 				}
 			}
-			if !s.ready.Load() || s.db == nil || s.db.Health(r.Context()) != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+
+			if !s.ready.Load() || s.db == nil {
 				writeError(w, http.StatusServiceUnavailable, "database is not ready")
 				return
 			}
@@ -425,11 +504,7 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 }
 
 func (s *HTTPServer) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	_, _ = fmt.Fprintf(w, "# TYPE vectordb_http_requests_total counter\nvectordb_http_requests_total %d\n# TYPE vectordb_auth_failures_total counter\nvectordb_auth_failures_total %d\n", s.requests.Load(), s.failures.Load())
-	if s.db != nil {
-		_, _ = fmt.Fprintf(w, "# TYPE vectordb_vectors gauge\nvectordb_vectors %d\n", s.db.GetStats().VectorCount)
-	}
+	s.metrics.Handler().ServeHTTP(w, r)
 }
 
 func (s *HTTPServer) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -442,14 +517,93 @@ func (s *HTTPServer) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.ID = r.PathValue("id")
+	if !authorizeHTTP(w, r, v.Namespace, true, false) {
+		return
+	}
 	if len(v.Data) != s.db.GetStats().DimensionSize {
 		writeError(w, http.StatusBadRequest, "vector dimension mismatch")
 		return
 	}
 	if err := s.db.Update(r.Context(), &v); err != nil {
-		s.logger.Error("update failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to update vector")
+		s.logger.Error("database operation failed", "error", err)
+		writeBackendError(w, err)
 		return
 	}
+
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated", "id": v.ID})
+}
+
+func writeAuthError(w http.ResponseWriter, err error) {
+	code := http.StatusUnauthorized
+	if errors.Is(err, auth.ErrPermissionDenied) {
+		code = http.StatusForbidden
+	}
+	if errors.Is(err, auth.ErrRateLimited) {
+		code = http.StatusTooManyRequests
+		w.Header().Set("Retry-After", "1")
+	}
+	writeError(w, code, err.Error())
+}
+func authorizeHTTP(w http.ResponseWriter, r *http.Request, ns string, write, global bool) bool {
+	if err := auth.Authorize(r.Context(), ns, write, global); err != nil {
+		writeAuthError(w, err)
+		return false
+	}
+	return true
+}
+func (s *HTTPServer) handleBatchInsert(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Vectors []*vectordb.Vector `json:"vectors"`
+	}
+	if !s.decode(w, r, &body) {
+		return
+	}
+	for _, v := range body.Vectors {
+		if v == nil {
+			writeError(w, 400, "vector is required")
+			return
+		}
+		if !authorizeHTTP(w, r, v.Namespace, true, false) {
+			return
+		}
+	}
+	if err := s.db.BatchInsert(r.Context(), body.Vectors); err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	writeJSON(w, 201, map[string]int{"inserted_count": len(body.Vectors)})
+}
+func (s *HTTPServer) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs       []string `json:"ids"`
+		Namespace string   `json:"namespace"`
+	}
+	if !s.decode(w, r, &body) || !authorizeHTTP(w, r, body.Namespace, true, false) {
+		return
+	}
+	if err := s.db.BatchDelete(r.Context(), body.IDs, body.Namespace); err != nil {
+		writeBackendError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]int{"deleted_count": len(body.IDs)})
+}
+func writeBackendError(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, vectordb.ErrInvalidArgument), errors.Is(err, vectordb.ErrDimensionMismatch):
+		code = 400
+	case errors.Is(err, vectordb.ErrNotFound):
+		code = 404
+	case errors.Is(err, vectordb.ErrUnavailable), errors.Is(err, vectordb.ErrDatabaseClosed):
+		code = 503
+	case errors.Is(err, context.DeadlineExceeded):
+		code = 504
+	case errors.Is(err, vectordb.ErrResourceExhausted):
+		code = 429
+	}
+	message := "database operation failed"
+	if code == 400 {
+		message = err.Error()
+	}
+	writeError(w, code, message)
 }

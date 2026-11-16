@@ -40,16 +40,20 @@ type VectorDB struct {
 }
 
 type Config struct {
-	DataDir        string        `json:"data_dir" yaml:"data_dir"`
-	WALEnabled     bool          `json:"wal_enabled" yaml:"wal_enabled"`
-	IndexType      string        `json:"index_type" yaml:"index_type"`
-	DimensionSize  int           `json:"dimension_size" yaml:"dimension_size"`
-	Shards         int           `json:"shards" yaml:"shards"`
-	HNSWM          int           `json:"hnsw_m" yaml:"hnsw_m"`
-	EfConstruction int           `json:"ef_construction" yaml:"ef_construction"`
-	EfSearch       int           `json:"ef_search" yaml:"ef_search"`
-	WriteBatchSize int           `json:"write_batch_size" yaml:"write_batch_size"`
-	WriteDelay     time.Duration `json:"write_delay" yaml:"write_delay"`
+	BlockCacheBytes   int64         `json:"block_cache_bytes" yaml:"block_cache_bytes"`
+	IndexCacheBytes   int64         `json:"index_cache_bytes" yaml:"index_cache_bytes"`
+	MemTableBytes     int64         `json:"memtable_bytes" yaml:"memtable_bytes"`
+	ValueLogFileBytes int64         `json:"value_log_file_bytes" yaml:"value_log_file_bytes"`
+	DataDir           string        `json:"data_dir" yaml:"data_dir"`
+	WALEnabled        bool          `json:"wal_enabled" yaml:"wal_enabled"`
+	IndexType         string        `json:"index_type" yaml:"index_type"`
+	DimensionSize     int           `json:"dimension_size" yaml:"dimension_size"`
+	Shards            int           `json:"shards" yaml:"shards"`
+	HNSWM             int           `json:"hnsw_m" yaml:"hnsw_m"`
+	EfConstruction    int           `json:"ef_construction" yaml:"ef_construction"`
+	EfSearch          int           `json:"ef_search" yaml:"ef_search"`
+	WriteBatchSize    int           `json:"write_batch_size" yaml:"write_batch_size"`
+	WriteDelay        time.Duration `json:"write_delay" yaml:"write_delay"`
 }
 
 func vectorKey(namespace, id string) string {
@@ -89,7 +93,7 @@ func NewVectorDB(config *Config) (*VectorDB, error) {
 	if cfg.HNSWM < 0 || cfg.HNSWM == 1 || cfg.EfConstruction < 0 || cfg.EfSearch < 0 {
 		return nil, fmt.Errorf("%w: invalid HNSW parameters", ErrInvalidArgument)
 	}
-	storage, err := NewStorage(cfg.DataDir)
+	storage, err := NewStorageWithConfig(cfg.DataDir, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -249,8 +253,8 @@ func (db *VectorDB) BatchInsert(ctx context.Context, vectors []*Vector) error {
 	return db.submit(ctx, entries)
 }
 func (db *VectorDB) BatchDelete(ctx context.Context, ids []string, namespace string) error {
-	if len(ids) == 0 || len(ids) > 1000 {
-		return fmt.Errorf("%w: batch size must be 1..1000", ErrInvalidArgument)
+	if err := ValidateDelete(ids, namespace); err != nil {
+		return err
 	}
 	entries := make([]*WALEntry, 0, len(ids))
 	for _, id := range ids {
@@ -543,4 +547,19 @@ func copyForRead(v *Vector) *Vector {
 		copy.Metadata = copyValue(v.Metadata).(map[string]interface{})
 	}
 	return &copy
+}
+func ValidateVector(v *Vector, dimension int) error {
+	d := &VectorDB{config: &Config{DimensionSize: dimension}}
+	return d.validateVector(v)
+}
+func ValidateDelete(ids []string, namespace string) error {
+	if len(ids) == 0 || len(ids) > 1000 || len(namespace) > 256 || strings.ContainsAny(namespace, "\x00\r\n") {
+		return ErrInvalidArgument
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || len(id) > 512 {
+			return ErrInvalidArgument
+		}
+	}
+	return nil
 }

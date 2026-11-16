@@ -1,0 +1,618 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "vectordb/v1/vectordb.proto",
+    "version": "version not set"
+  },
+  "tags": [
+    {
+      "name": "VectorService",
+      "description": "VectorService provides RPC methods to interact with the vector database."
+    }
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/vectordb.v1.VectorService/BatchDelete": {
+      "post": {
+        "operationId": "VectorService_BatchDelete",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1DeleteResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1BatchDeleteRequest"
+            }
+          }
+        ],
+        "tags": [
+          "VectorService"
+        ]
+      }
+    },
+    "/vectordb.v1.VectorService/BatchInsert": {
+      "post": {
+        "summary": "BatchInsert adds multiple vectors to the database.",
+        "operationId": "VectorService_BatchInsert",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1BatchInsertResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "BatchInsertRequest is the request message for inserting multiple vectors.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1BatchInsertRequest"
+            }
+          }
+        ],
+        "tags": [
+          "VectorService"
+        ]
+      }
+    },
+    "/vectordb.v1.VectorService/Delete": {
+      "post": {
+        "summary": "Delete removes a vector from the database by ID and namespace.",
+        "operationId": "VectorService_Delete",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1DeleteResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "DeleteRequest is the request message for deleting a vector by ID and namespace.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1DeleteRequest"
+            }
+          }
+        ],
+        "tags": [
+          "VectorService"
+        ]
+      }
+    },
+    "/vectordb.v1.VectorService/GetStats": {
+      "post": {
+        "summary": "GetStats returns statistics about the vector database and indexes.",
+        "operationId": "VectorService_GetStats",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1GetStatsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "GetStatsRequest is the request message for retrieving database statistics.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1GetStatsRequest"
+            }
+          }
+        ],
+        "tags": [
+          "VectorService"
+        ]
+      }
+    },
+    "/vectordb.v1.VectorService/HealthCheck": {
+      "post": {
+        "summary": "HealthCheck checks the health and readiness of the service.",
+        "operationId": "VectorService_HealthCheck",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1HealthCheckResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "HealthCheckRequest is the request message for health checking.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1HealthCheckRequest"
+            }
+          }
+        ],
+        "tags": [
+          "VectorService"
+        ]
+      }
+    },
+    "/vectordb.v1.VectorService/Insert": {
+      "post": {
+        "summary": "Insert adds a new vector to the database.",
+        "operationId": "VectorService_Insert",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1InsertResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "InsertRequest is the request message for inserting a single vector.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1InsertRequest"
+            }
+          }
+        ],
+        "tags": [
+          "VectorService"
+        ]
+      }
+    },
+    "/vectordb.v1.VectorService/Search": {
+      "post": {
+        "summary": "Search performs vector similarity search.",
+        "operationId": "VectorService_Search",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1SearchResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "SearchRequest is the request message for vector similarity search.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1SearchRequest"
+            }
+          }
+        ],
+        "tags": [
+          "VectorService"
+        ]
+      }
+    },
+    "/vectordb.v1.VectorService/StreamInsert": {
+      "post": {
+        "operationId": "VectorService_StreamInsert",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1BatchInsertResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "InsertRequest is the request message for inserting a single vector. (streaming inputs)",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1InsertRequest"
+            }
+          }
+        ],
+        "tags": [
+          "VectorService"
+        ]
+      }
+    },
+    "/vectordb.v1.VectorService/Update": {
+      "post": {
+        "summary": "Update modifies an existing vector in the database.",
+        "operationId": "VectorService_Update",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1UpdateResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "description": "UpdateRequest is the request message for updating an existing vector.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/v1UpdateRequest"
+            }
+          }
+        ],
+        "tags": [
+          "VectorService"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "HealthCheckResponseServingStatus": {
+      "type": "string",
+      "enum": [
+        "UNKNOWN",
+        "SERVING",
+        "NOT_SERVING",
+        "SERVICE_UNKNOWN"
+      ],
+      "default": "UNKNOWN"
+    },
+    "protobufAny": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "protobufNullValue": {
+      "type": "string",
+      "enum": [
+        "NULL_VALUE"
+      ],
+      "default": "NULL_VALUE",
+      "description": "`NullValue` is a singleton enumeration to represent the null value for the\n`Value` type union.\n\nThe JSON representation for `NullValue` is JSON `null`.\n\n - NULL_VALUE: Null value."
+    },
+    "rpcStatus": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/protobufAny"
+          }
+        }
+      }
+    },
+    "v1BatchDeleteRequest": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "namespace": {
+          "type": "string"
+        }
+      }
+    },
+    "v1BatchInsertRequest": {
+      "type": "object",
+      "properties": {
+        "vectors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1Vector"
+          }
+        }
+      },
+      "description": "BatchInsertRequest is the request message for inserting multiple vectors."
+    },
+    "v1BatchInsertResponse": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "type": "boolean"
+        },
+        "insertedCount": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "failedIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "description": "BatchInsertResponse is the response message for inserting multiple vectors."
+    },
+    "v1DeleteRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        }
+      },
+      "description": "DeleteRequest is the request message for deleting a vector by ID and namespace."
+    },
+    "v1DeleteResponse": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "description": "DeleteResponse is the response message for deleting a vector."
+    },
+    "v1GetStatsRequest": {
+      "type": "object",
+      "description": "GetStatsRequest is the request message for retrieving database statistics."
+    },
+    "v1GetStatsResponse": {
+      "type": "object",
+      "properties": {
+        "vectorCount": {
+          "type": "string",
+          "format": "int64"
+        },
+        "namespaceCount": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "int64"
+          }
+        },
+        "dimensionSize": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "indexType": {
+          "type": "string"
+        }
+      },
+      "description": "GetStatsResponse is the response message containing database statistics."
+    },
+    "v1HealthCheckRequest": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string"
+        }
+      },
+      "description": "HealthCheckRequest is the request message for health checking."
+    },
+    "v1HealthCheckResponse": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/HealthCheckResponseServingStatus"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "description": "HealthCheckResponse is the response message for health checking."
+    },
+    "v1InsertRequest": {
+      "type": "object",
+      "properties": {
+        "vector": {
+          "$ref": "#/definitions/v1Vector"
+        }
+      },
+      "description": "InsertRequest is the request message for inserting a single vector."
+    },
+    "v1InsertResponse": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "description": "InsertResponse is the response message for inserting a single vector."
+    },
+    "v1SearchRequest": {
+      "type": "object",
+      "properties": {
+        "vector": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "topK": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "metadataFilter": {
+          "type": "object"
+        }
+      },
+      "description": "SearchRequest is the request message for vector similarity search."
+    },
+    "v1SearchResponse": {
+      "type": "object",
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/v1SearchResult"
+          }
+        },
+        "totalResults": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "description": "SearchResponse is the response message containing search results."
+    },
+    "v1SearchResult": {
+      "type": "object",
+      "properties": {
+        "vector": {
+          "$ref": "#/definitions/v1Vector"
+        },
+        "distance": {
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "description": "SearchResult represents a single matched vector and its distance metric."
+    },
+    "v1UpdateRequest": {
+      "type": "object",
+      "properties": {
+        "vector": {
+          "$ref": "#/definitions/v1Vector"
+        }
+      },
+      "description": "UpdateRequest is the request message for updating an existing vector."
+    },
+    "v1UpdateResponse": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "description": "UpdateResponse is the response message for updating an existing vector."
+    },
+    "v1Vector": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "description": "Vector represents a vector with metadata, namespace, and timestamp."
+    }
+  }
+}

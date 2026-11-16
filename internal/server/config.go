@@ -3,34 +3,54 @@ package server
 import (
 	"errors"
 	"net"
+	"rohitlohar45/vectordb/internal/auth"
 	"time"
 )
 
 type ServerConfig struct {
-	GRPCAddr     string        `json:"grpc_addr,omitempty"`
-	HTTPAddr     string        `json:"http_addr"`
-	TLSCertFile  string        `json:"tls_cert_file,omitempty"`
-	TLSKeyFile   string        `json:"tls_key_file,omitempty"`
-	APIToken     string        `json:"-"`
-	ReadTimeout  time.Duration `json:"read_timeout"`
-	WriteTimeout time.Duration `json:"write_timeout"`
-	IdleTimeout  time.Duration `json:"idle_timeout"`
-	MaxBodyBytes int64         `json:"max_body_bytes"`
+	JWTSecret    string        `json:"-" yaml:"-"`
+	JWTIssuer    string        `json:"jwt_issuer" yaml:"jwt_issuer"`
+	JWTAudience  string        `json:"jwt_audience" yaml:"jwt_audience"`
+	Keys         []auth.Key    `json:"-" yaml:"api_keys"`
+	RateLimit    float64       `json:"rate_limit" yaml:"rate_limit"`
+	RateBurst    int           `json:"rate_burst" yaml:"rate_burst"`
+	GRPCAddr     string        `json:"grpc_addr" yaml:"grpc_addr"`
+	HTTPAddr     string        `json:"http_addr" yaml:"http_addr"`
+	TLSCertFile  string        `json:"tls_cert_file" yaml:"tls_cert_file"`
+	TLSCAFile    string        `json:"tls_ca_file" yaml:"tls_ca_file"`
+	TLSKeyFile   string        `json:"tls_key_file" yaml:"tls_key_file"`
+	APIToken     string        `json:"-" yaml:"-"`
+	ReadTimeout  time.Duration `json:"read_timeout" yaml:"read_timeout"`
+	WriteTimeout time.Duration `json:"write_timeout" yaml:"write_timeout"`
+	IdleTimeout  time.Duration `json:"idle_timeout" yaml:"idle_timeout"`
+	MaxBodyBytes int64         `json:"max_body_bytes" yaml:"max_body_bytes"`
 }
 
 func DefaultServerConfig() *ServerConfig {
-	return &ServerConfig{HTTPAddr: "127.0.0.1:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxBodyBytes: 1 << 20}
+	return &ServerConfig{HTTPAddr: "127.0.0.1:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxBodyBytes: 1 << 20, RateLimit: 10000, RateBurst: 20000}
 }
 func (c *ServerConfig) Validate() error {
 	if c.GRPCAddr != "" {
-		return errors.New("gRPC is not implemented; use the HTTP API")
+		return errors.New("gRPC shares HTTPAddr; remove grpc_addr")
+	}
+	if err := auth.Validate(c.Keys); err != nil {
+		return err
+	}
+	if c.JWTSecret != "" && (len(c.JWTSecret) < 32 || c.JWTIssuer == "" || c.JWTAudience == "") {
+		return errors.New("JWT needs a 32-byte secret, issuer and audience")
+	}
+	if c.TLSCAFile != "" && c.TLSCertFile == "" {
+		return errors.New("client CA requires server TLS")
+	}
+	if c.RateLimit < 0 || c.RateBurst < 0 {
+		return errors.New("rate limits cannot be negative")
 	}
 	host, _, err := net.SplitHostPort(c.HTTPAddr)
 	if err != nil {
 		return errors.New("HTTPAddr must be a host:port address")
 	}
 	ip := net.ParseIP(host)
-	if c.APIToken == "" && !(host == "localhost" || ip != nil && ip.IsLoopback()) {
+	if c.APIToken == "" && len(c.Keys) == 0 && c.JWTSecret == "" && !(host == "localhost" || ip != nil && ip.IsLoopback()) {
 		return errors.New("API token is required for non-loopback HTTP addresses")
 	}
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {

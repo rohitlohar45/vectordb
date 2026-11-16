@@ -1,4 +1,3 @@
-// Draft schema; the server currently exposes HTTP only.
 syntax = "proto3";
 
 package vectordb.v1;
@@ -10,6 +9,8 @@ import "google/protobuf/timestamp.proto";
 
 // VectorService provides RPC methods to interact with the vector database.
 service VectorService {
+ rpc StreamInsert(stream InsertRequest) returns (BatchInsertResponse);
+ rpc BatchDelete(BatchDeleteRequest) returns (DeleteResponse);
   // Insert adds a new vector to the database.
   rpc Insert(InsertRequest) returns (InsertResponse);
 
@@ -137,3 +138,5 @@ message HealthCheckResponse {
   ServingStatus status = 1;
   string message = 2;
 }
+
+message BatchDeleteRequest { repeated string ids = 1; string namespace = 2; }
