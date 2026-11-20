@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"math"
 	"net"
 	"rohitlohar45/vectordb/internal/auth"
 	"time"
@@ -42,7 +43,7 @@ func (c *ServerConfig) Validate() error {
 	if c.TLSCAFile != "" && c.TLSCertFile == "" {
 		return errors.New("client CA requires server TLS")
 	}
-	if c.RateLimit < 0 || c.RateBurst < 0 {
+	if c.RateLimit < 0 || c.RateBurst < 0 || math.IsNaN(c.RateLimit) || math.IsInf(c.RateLimit, 0) {
 		return errors.New("rate limits cannot be negative")
 	}
 	host, _, err := net.SplitHostPort(c.HTTPAddr)

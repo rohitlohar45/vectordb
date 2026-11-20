@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"rohitlohar45/vectordb/internal/auth"
 	"strings"
 	"testing"
 )
@@ -70,5 +71,38 @@ func TestPublicListenerRequiresToken(t *testing.T) {
 	cfg.APIToken = "secret"
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBatchHTTPContract(t *testing.T) {
+	d, cleanup := setupTestDB(t, 2)
+	defer cleanup()
+	cfg := DefaultServerConfig()
+	cfg.Keys = []auth.Key{{Token: "tenant", Namespaces: []string{"a"}}}
+	srv := NewHTTPServer(cfg, d, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	request := func(path, body string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer tenant")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s: got %d want %d: %s", path, rec.Code, want, rec.Body.String())
+		}
+	}
+	request("/api/v1/vectors/batch", `{"vectors":[{"id":"x","namespace":"a","data":[1,0]},{"id":"bad","namespace":"a","data":[1]}]}`, 400)
+	if d.GetStats().VectorCount != 0 {
+		t.Fatal("invalid batch partially applied")
+	}
+	request("/api/v1/vectors/batch", `{"vectors":[{"id":"x","namespace":"a","data":[1,0]},{"id":"other","namespace":"b","data":[1,0]}]}`, 403)
+	if d.GetStats().VectorCount != 0 {
+		t.Fatal("forbidden batch partially applied")
+	}
+	request("/api/v1/vectors/batch", `{"vectors":[{"id":"x","namespace":"a","data":[1,0]},{"id":"y","namespace":"a","data":[0,1]}]}`, 201)
+	request("/api/v1/vectors/search", `{"namespace":"b","vector":[1,0]}`, 403)
+	request("/api/v1/vectors/batch-delete", `{"ids":["x"],"namespace":"b"}`, 403)
+	request("/api/v1/vectors/batch-delete", `{"ids":["x","y"],"namespace":"a"}`, 200)
+	if d.GetStats().VectorCount != 0 {
+		t.Fatal("batch delete failed")
 	}
 }

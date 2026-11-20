@@ -1,0 +1,23 @@
+groups:
+  - name: vectordb
+    rules:
+      - alert: VectorDBSearchLatency
+        expr: histogram_quantile(0.99, sum by (le) (rate(vectordb_operation_latency_seconds_bucket{job="coordinator",operation="search"}[5m]))) > 0.01
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Search p99 exceeds the 10 ms target"}
+      - alert: VectorDBErrors
+        expr: sum(rate(vectordb_operations_total{job="coordinator",status="error"}[5m])) / clamp_min(sum(rate(vectordb_operations_total{job="coordinator"}[5m])), 0.01) > 0.01
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "More than 1% of operations fail"}
+      - alert: VectorDBReplicaLag
+        expr: vectordb_replication_lag_entries > 1000
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "A replica is behind committed writes"}
+      - alert: VectorDBNodeDown
+        expr: up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "A monitored node is unavailable"}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/golang-jwt/jwt/v5"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -131,7 +132,7 @@ func Validate(keys []Key) error {
 		if k.Token == "" || seen[k.Token] {
 			return fmt.Errorf("API keys must be nonempty and unique")
 		}
-		if k.Rate < 0 || k.Burst < 0 {
+		if k.Rate < 0 || k.Burst < 0 || math.IsNaN(k.Rate) || math.IsInf(k.Rate, 0) {
 			return fmt.Errorf("rate and burst cannot be negative")
 		}
 		seen[k.Token] = true

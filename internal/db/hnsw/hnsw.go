@@ -399,7 +399,28 @@ func (idx *Index) Search(query []float32, topK int, namespace string, candidateI
 		}
 	}
 
-	return idx.searchGraph(normQuery, queryIsZero, topK, namespace, candidateSet)
+	results, err := idx.searchGraph(normQuery, queryIsZero, topK, namespace, candidateSet)
+	if err != nil {
+		return nil, err
+	}
+	// Pruning and deletes can disconnect sparse or duplicate-heavy graph regions.
+	// Recover result completeness when traversal exhausts before filling top-K.
+	if len(results) < min(topK, len(idx.nodes)) {
+		ids := make([]string, 0, len(idx.nodes))
+		for id, node := range idx.nodes {
+			if namespace != "" && node.namespace != namespace {
+				continue
+			}
+			if candidateSet != nil {
+				if _, ok := candidateSet[id]; !ok {
+					continue
+				}
+			}
+			ids = append(ids, id)
+		}
+		return idx.searchCandidates(normQuery, queryIsZero, topK, namespace, ids)
+	}
+	return results, nil
 }
 
 func (idx *Index) searchCandidates(normQuery []float32, queryIsZero bool, topK int, namespace string, candidateIDs []string) ([]*SearchResult, error) {

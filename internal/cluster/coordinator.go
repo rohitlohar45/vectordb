@@ -6,7 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"hash/fnv"
+	"github.com/cespare/xxhash/v2"
 	"os"
 	"sort"
 	"sync"
@@ -57,10 +57,13 @@ type Coordinator struct {
 	stats     *vectordb.IndexStats
 }
 
-func hash(value string) uint64 { h := fnv.New64a(); _, _ = h.Write([]byte(value)); return h.Sum64() }
+func hash(value string) uint64 { return xxhash.Sum64String(value) }
 func NewCoordinator(cfg CoordinatorConfig) (*Coordinator, error) {
 	if len(cfg.Shards) == 0 || cfg.Dimension <= 0 {
 		return nil, fmt.Errorf("coordinator needs shards and a dimension")
+	}
+	if cfg.TLSCA == "" && (cfg.TLSCert != "" || cfg.TLSKey != "") {
+		return nil, fmt.Errorf("cluster client certificate requires a CA")
 	}
 	var creds credentials.TransportCredentials = insecure.NewCredentials()
 	if cfg.TLSCA != "" {

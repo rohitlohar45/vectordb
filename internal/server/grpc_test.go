@@ -56,6 +56,18 @@ func TestGRPCAndGateway(t *testing.T) {
 	if _, err := client.Delete(reader, &pb.DeleteRequest{Id: "x", Namespace: "tenant"}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("read-only key wrote: %v", err)
 	}
+	if _, err := client.Insert(tenant, &pb.InsertRequest{Vector: &pb.Vector{Id: "unary", Namespace: "tenant", Data: []float32{1, 0}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Update(tenant, &pb.UpdateRequest{Vector: &pb.Vector{Id: "unary", Namespace: "tenant", Data: []float32{0, 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Delete(tenant, &pb.DeleteRequest{Id: "unary", Namespace: "tenant"}); err != nil {
+		t.Fatal(err)
+	}
+	if health, err := client.HealthCheck(tenant, &pb.HealthCheckRequest{}); err != nil || health.Status != pb.HealthCheckResponse_SERVING {
+		t.Fatalf("RPC health: %v %v", health, err)
+	}
 	stream, err := client.StreamInsert(tenant)
 	if err != nil {
 		t.Fatal(err)

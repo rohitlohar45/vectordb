@@ -1,0 +1,24 @@
+mode: replica
+server:
+  http_addr: ":8080"
+  rate_limit: 200000
+  rate_burst: 200000
+database:
+  data_dir: /data
+  dimension_size: 128
+  index_type: hnsw
+  wal_enabled: true
+  shards: 4
+  ef_search: 64
+replica:
+  id: s0r1
+  address: ":7000"
+  advertise: s0r1:7000
+  bootstrap: false
+  peers:
+    - id: s0r0
+      address: s0r0:7000
+    - id: s0r1
+      address: s0r1:7000
+    - id: s0r2
+      address: s0r2:7000

@@ -123,7 +123,7 @@ func (w *WAL) ReadAll() ([]*WALEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode WAL entry: %w", err)
 		}
-		if entry.Version > 1 || entry.Version == 1 && entry.Checksum != entryChecksum(&entry) {
+		if entry.Version < 0 || entry.Version == 0 && entry.Checksum != 0 || entry.Version > 1 || entry.Version == 1 && entry.Checksum != entryChecksum(&entry) {
 			return nil, fmt.Errorf("WAL checksum mismatch at entry %d", entry.ID)
 		}
 		entries = append(entries, &entry)

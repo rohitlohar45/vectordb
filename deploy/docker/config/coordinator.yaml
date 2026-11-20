@@ -1,0 +1,23 @@
+mode: coordinator
+server:
+  http_addr: ":8080"
+  rate_limit: 200000
+  rate_burst: 200000
+coordinator:
+  dimension: 128
+  shards:
+    - id: shard-0
+      replicas:
+        - s0r0:8080
+        - s0r1:8080
+        - s0r2:8080
+    - id: shard-1
+      replicas:
+        - s1r0:8080
+        - s1r1:8080
+        - s1r2:8080
+    - id: shard-2
+      replicas:
+        - s2r0:8080
+        - s2r1:8080
+        - s2r2:8080

@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestInvalidConfigDoesNotOpenStorage(t *testing.T) {
@@ -35,5 +38,26 @@ func TestListenFailureReturnsErrorAndClosesDatabase(t *testing.T) {
 	cancel()
 	if err := run(ctx, []string{"--http-addr", "127.0.0.1:0"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestYAMLConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := []byte("mode: standalone\nserver:\n  http_addr: 127.0.0.1:0\n  read_timeout: 3s\ndatabase:\n  dimension_size: 8\n  hnsw_m: 24\n  write_delay: 2ms\n")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := readConfig([]string{"--config", path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Database.DimensionSize != 8 || cfg.Database.HNSWM != 24 || cfg.Server.ReadTimeout != 3*time.Second || cfg.Database.WriteDelay != 2*time.Millisecond {
+		t.Fatalf("config not loaded: %+v", cfg)
+	}
+	if err := os.WriteFile(path, []byte("unknown_option: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readConfig([]string{"--config=" + path}); err == nil {
+		t.Fatal("unknown YAML option accepted")
 	}
 }

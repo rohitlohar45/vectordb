@@ -344,3 +344,31 @@ func TestHNSW_ZeroVector(t *testing.T) {
 		t.Errorf("Expected distance MaxFloat32 for zero vector, got %f", results[0].Distance)
 	}
 }
+
+func TestDuplicateVectorsReturnRequestedCount(t *testing.T) {
+	idx := NewIndex(DefaultConfig(2))
+	for i := 0; i < 250; i++ {
+		if err := idx.Add(fmt.Sprint(i), []float32{1, 0}, "a", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 50; i++ {
+		if err := idx.Delete(fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, err := idx.Search([]float32{1, 0}, 200, "a", nil)
+	if err != nil || len(results) != 200 {
+		t.Fatalf("short result set for duplicate vectors: count=%d err=%v", len(results), err)
+	}
+	seen := map[string]bool{}
+	for _, r := range results {
+		if seen[r.ID] {
+			t.Fatal("duplicate result")
+		}
+		seen[r.ID] = true
+		if r.Distance != 0 {
+			t.Fatal("wrong duplicate-vector distance")
+		}
+	}
+}

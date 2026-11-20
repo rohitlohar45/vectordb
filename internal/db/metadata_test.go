@@ -57,3 +57,22 @@ func TestMetadataQueriesAndUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataSetAndDelete(t *testing.T) {
+	me := NewMetadataEngine()
+	me.Set("x", map[string]interface{}{"tags": []interface{}{"one", "two"}, "object": map[string]interface{}{"k": "v"}})
+	if m, ok := me.Get("x"); !ok || len(m) != 2 {
+		t.Fatal("metadata not retained")
+	}
+	if ids := me.Query(map[string]interface{}{"tags": map[string]interface{}{"$eq": []interface{}{"one", "two"}}}); len(ids) != 1 {
+		t.Fatal("array equality")
+	}
+	me.Set("x", map[string]interface{}{"tags": "updated"})
+	if ids := me.Query(map[string]interface{}{"tags": "updated"}); len(ids) != 1 {
+		t.Fatal("updated metadata missing")
+	}
+	me.Delete("x")
+	if _, ok := me.Get("x"); ok {
+		t.Fatal("metadata deletion failed")
+	}
+}

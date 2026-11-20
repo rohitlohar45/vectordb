@@ -1,0 +1,27 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.13.5
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    secrets: [api_token, cluster_token]
+  grafana:
+    image: grafana/grafana:13.2.4
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+volumes:
+  prometheus-data:
+  grafana-data:
+secrets:
+  api_token:
+    environment: VECTORDB_API_TOKEN
+  cluster_token:
+    environment: VECTORDB_CLUSTER_TOKEN

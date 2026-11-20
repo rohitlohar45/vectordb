@@ -1,0 +1,9 @@
+{
+  "date": "2026-11-09",
+  "scope": "Development smoke measurement on a shared Linux arm64 host; not a production capacity benchmark",
+  "topology": {"shards": 3, "voters_per_shard": 3, "processes": 10},
+  "workload": {"dimension": 128, "seed_vectors": 10000, "top_k": 10, "write_percent": 0, "concurrency": 64, "duration_seconds": 3},
+  "baseline": {"offered_rps": 200, "offered": 600, "successful": 600, "failed": 0, "dropped": 0, "successful_rps": 199.15024508901212, "p99_ms": 25.607416},
+  "target_check": {"offered_rps": 100000, "offered": 300000, "successful": 6264, "failed": 0, "dropped": 293736, "successful_rps": 2024.7326242387614, "p99_ms": 126.11903, "accepted": false},
+  "functional_checks": ["static shard routing", "global top-k merge", "one killed voter per shard", "post-failover reads and writes"]
+}

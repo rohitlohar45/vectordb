@@ -1,0 +1,94 @@
+x-node: &node
+  build:
+    context: ../..
+  image: vectordb:local
+  environment:
+    VECTORDB_API_TOKEN: ${VECTORDB_CLUSTER_TOKEN:?Set VECTORDB_CLUSTER_TOKEN}
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp:size=64m,mode=1777]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 25s
+  mem_limit: 512m
+  pids_limit: 128
+  healthcheck:
+    test: [CMD, curl, --fail, --silent, http://127.0.0.1:8080/healthz]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+
+services:
+  coordinator:
+    <<: *node
+    environment:
+      VECTORDB_API_TOKEN: ${VECTORDB_API_TOKEN:?Set VECTORDB_API_TOKEN}
+      VECTORDB_CLUSTER_TOKEN: ${VECTORDB_CLUSTER_TOKEN:?Set VECTORDB_CLUSTER_TOKEN}
+    ports: ["127.0.0.1:8080:8080"]
+    command: [--config, /config/config.yaml]
+    volumes:
+      - ./config/coordinator.yaml:/config/config.yaml:ro
+  s0r0:
+    <<: *node
+    command: [--config, /config/config.yaml]
+    volumes:
+      - s0r0-data:/data
+      - ./config/s0r0.yaml:/config/config.yaml:ro
+  s0r1:
+    <<: *node
+    command: [--config, /config/config.yaml]
+    volumes:
+      - s0r1-data:/data
+      - ./config/s0r1.yaml:/config/config.yaml:ro
+  s0r2:
+    <<: *node
+    command: [--config, /config/config.yaml]
+    volumes:
+      - s0r2-data:/data
+      - ./config/s0r2.yaml:/config/config.yaml:ro
+  s1r0:
+    <<: *node
+    command: [--config, /config/config.yaml]
+    volumes:
+      - s1r0-data:/data
+      - ./config/s1r0.yaml:/config/config.yaml:ro
+  s1r1:
+    <<: *node
+    command: [--config, /config/config.yaml]
+    volumes:
+      - s1r1-data:/data
+      - ./config/s1r1.yaml:/config/config.yaml:ro
+  s1r2:
+    <<: *node
+    command: [--config, /config/config.yaml]
+    volumes:
+      - s1r2-data:/data
+      - ./config/s1r2.yaml:/config/config.yaml:ro
+  s2r0:
+    <<: *node
+    command: [--config, /config/config.yaml]
+    volumes:
+      - s2r0-data:/data
+      - ./config/s2r0.yaml:/config/config.yaml:ro
+  s2r1:
+    <<: *node
+    command: [--config, /config/config.yaml]
+    volumes:
+      - s2r1-data:/data
+      - ./config/s2r1.yaml:/config/config.yaml:ro
+  s2r2:
+    <<: *node
+    command: [--config, /config/config.yaml]
+    volumes:
+      - s2r2-data:/data
+      - ./config/s2r2.yaml:/config/config.yaml:ro
+volumes:
+  s0r0-data:
+  s0r1-data:
+  s0r2-data:
+  s1r0-data:
+  s1r1-data:
+  s1r2-data:
+  s2r0-data:
+  s2r1-data:
+  s2r2-data:

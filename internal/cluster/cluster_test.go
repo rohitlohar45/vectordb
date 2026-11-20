@@ -16,6 +16,7 @@ import (
 
 	"rohitlohar45/vectordb/internal/cluster"
 	"rohitlohar45/vectordb/internal/server"
+	"rohitlohar45/vectordb/internal/testutil"
 	"rohitlohar45/vectordb/pkg"
 )
 
@@ -44,6 +45,7 @@ func leader(t *testing.T, nodes []*cluster.Replica) *cluster.Replica {
 	return nil
 }
 func TestQuorumFailoverAndSnapshotRestore(t *testing.T) {
+	cert, key, ca := testutil.Certificates(t)
 	peers := make([]cluster.Peer, 3)
 	for i := range peers {
 		peers[i] = cluster.Peer{ID: fmt.Sprint(i), Address: freeAddress(t)}
@@ -52,7 +54,7 @@ func TestQuorumFailoverAndSnapshotRestore(t *testing.T) {
 	nodes := make([]*cluster.Replica, 3)
 	for i := range nodes {
 		configs[i] = vectordb.Config{DataDir: t.TempDir(), DimensionSize: 2, IndexType: "brute", WALEnabled: true, Shards: 2}
-		n, err := cluster.NewReplica(cluster.ReplicaConfig{ID: peers[i].ID, Address: peers[i].Address, Peers: peers, Bootstrap: i == 0}, configs[i])
+		n, err := cluster.NewReplica(cluster.ReplicaConfig{ID: peers[i].ID, Address: peers[i].Address, Peers: peers, Bootstrap: i == 0, TLSCert: cert, TLSKey: key, TLSCA: ca}, configs[i])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +100,7 @@ func TestQuorumFailoverAndSnapshotRestore(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(configs[firstIndex].DataDir, "badger")); err != nil {
 		t.Fatal(err)
 	}
-	n, err := cluster.NewReplica(cluster.ReplicaConfig{ID: peers[firstIndex].ID, Address: peers[firstIndex].Address, Peers: peers}, configs[firstIndex])
+	n, err := cluster.NewReplica(cluster.ReplicaConfig{ID: peers[firstIndex].ID, Address: peers[firstIndex].Address, Peers: peers, TLSCert: cert, TLSKey: key, TLSCA: ca}, configs[firstIndex])
 	if err != nil {
 		t.Fatal(err)
 	}

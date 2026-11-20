@@ -12,6 +12,8 @@ jobs:
           go-version: '1.26.10'
           cache: true
       - run: make check test build security
+      - name: Search benchmark
+        run: go test ./internal/db -run '^$' -bench 'BenchmarkSearch/1000$' -benchmem -benchtime=100ms
       - uses: actions/upload-artifact@v4
         with:
           name: coverage
@@ -37,3 +39,18 @@ jobs:
           curl -fsS http://127.0.0.1:18080/readyz
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/stats)" = 401
           curl -fsS -H "Authorization: Bearer $VECTORDB_API_TOKEN" http://127.0.0.1:18080/api/v1/stats
+      - name: Cluster and failover smoke test
+        env:
+          VECTORDB_API_TOKEN: ci-api-token
+          VECTORDB_CLUSTER_TOKEN: ci-cluster-token
+        run: |
+          docker compose -f deploy/docker/compose.yml config -q
+          docker compose -f deploy/docker/compose.yml up --build -d
+          trap 'docker compose -f deploy/docker/compose.yml logs --tail 50; docker compose -f deploy/docker/compose.yml down -v' EXIT
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/readyz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/readyz
+          go run ./tests/loadtest -vectors 1000 -duration 3s -rps 50
+          make chaos
