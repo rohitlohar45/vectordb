@@ -30,6 +30,7 @@ import (
 
 // HTTPServer represents the HTTP REST and health server for VectorDB.
 type HTTPServer struct {
+	inFlight chan struct{}
 	server   *http.Server
 	grpc     *grpc.Server
 	policy   *auth.Policy
@@ -82,10 +83,14 @@ func NewHTTPServer(cfg *ServerConfig, db Backend, logger *slog.Logger) *HTTPServ
 	if cfg.MaxBodyBytes == 0 {
 		cfg.MaxBodyBytes = defaults.MaxBodyBytes
 	}
+	if cfg.MaxInFlight == 0 {
+		cfg.MaxInFlight = defaults.MaxInFlight
+	}
 	s := &HTTPServer{
-		db:     db,
-		logger: logger,
-		cfg:    cfg,
+		inFlight: make(chan struct{}, max(1, cfg.MaxInFlight)),
+		db:       db,
+		logger:   logger,
+		cfg:      cfg,
 	}
 
 	if db != nil {
@@ -109,6 +114,7 @@ func NewHTTPServer(cfg *ServerConfig, db Backend, logger *slog.Logger) *HTTPServ
 		}
 		return 0
 	})
+	s.metrics.AddGauge("vectordb_requests_in_flight", "Currently admitted HTTP and gRPC requests.", func() float64 { return float64(len(s.inFlight)) })
 	if source, ok := db.(interface {
 		ReplicationStats() (float64, float64, float64)
 	}); ok {
@@ -118,7 +124,8 @@ func NewHTTPServer(cfg *ServerConfig, db Backend, logger *slog.Logger) *HTTPServ
 	if db != nil {
 		s.db = &measuredBackend{Backend: db, metrics: s.metrics}
 	}
-	s.grpc = grpc.NewServer(grpc.StatsHandler(otelgrpc.NewServerHandler()), grpc.MaxRecvMsgSize(int(cfg.MaxBodyBytes)), grpc.MaxSendMsgSize(8<<20), grpc.MaxConcurrentStreams(128), grpc.UnaryInterceptor(s.unaryAuth), grpc.StreamInterceptor(s.streamAuth), grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: 5 * time.Minute, Time: 2 * time.Hour, Timeout: 20 * time.Second}))
+	streams := uint32(max(128, cfg.MaxInFlight))
+	s.grpc = grpc.NewServer(grpc.StatsHandler(otelgrpc.NewServerHandler()), grpc.MaxRecvMsgSize(int(cfg.MaxBodyBytes)), grpc.MaxSendMsgSize(8<<20), grpc.MaxConcurrentStreams(streams), grpc.UnaryInterceptor(s.unaryAuth), grpc.StreamInterceptor(s.streamAuth), grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: 5 * time.Minute, Time: 2 * time.Hour, Timeout: 20 * time.Second}))
 	service := &rpcService{backend: s.db, policy: s.policy}
 	pb.RegisterVectorServiceServer(s.grpc, service)
 	gateway := runtime.NewServeMux()
@@ -140,7 +147,7 @@ func NewHTTPServer(cfg *ServerConfig, db Backend, logger *slog.Logger) *HTTPServ
 
 	s.server = &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           h2c.NewHandler(otelhttp.NewHandler(root, "vectordb.http"), &http2.Server{MaxConcurrentStreams: 128}),
+		Handler:           h2c.NewHandler(otelhttp.NewHandler(root, "vectordb.http"), &http2.Server{MaxConcurrentStreams: streams}),
 		ReadTimeout:       cfg.ReadTimeout,
 		ReadHeaderTimeout: 5 * time.Second,
 		MaxHeaderBytes:    16 * 1024,
@@ -223,7 +230,7 @@ func (s *HTTPServer) Handler() http.Handler {
 
 // handleHealthz handles liveness probes.
 func (s *HTTPServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil || s.db.Health(r.Context()) != nil {
+	if s.db == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"status": "unhealthy",
 			"error":  "database is not initialized",
@@ -487,6 +494,14 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 				return
 			}
 			r = r.WithContext(ctx)
+			if r.URL.Path != "/metrics" {
+				if !s.acquire() {
+					w.Header().Set("Retry-After", "1")
+					writeError(w, http.StatusTooManyRequests, "server is at capacity")
+					return
+				}
+				defer s.release()
+			}
 			if r.URL.Path == "/api/v1/stats" || r.URL.Path == "/metrics" {
 				if !authorizeHTTP(w, r, "", false, true) {
 					return
@@ -502,6 +517,16 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+func (s *HTTPServer) acquire() bool {
+	select {
+	case s.inFlight <- struct{}{}:
+		return true
+	default:
+		s.metrics.Rejected.Inc()
+		return false
+	}
+}
+func (s *HTTPServer) release() { <-s.inFlight }
 
 func (s *HTTPServer) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	s.metrics.Handler().ServeHTTP(w, r)

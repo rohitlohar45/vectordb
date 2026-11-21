@@ -533,6 +533,9 @@
         },
         "metadataFilter": {
           "type": "object"
+        },
+        "omitVectorData": {
+          "type": "boolean"
         }
       },
       "description": "SearchRequest is the request message for vector similarity search."

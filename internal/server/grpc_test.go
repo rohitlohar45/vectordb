@@ -49,6 +49,10 @@ func TestGRPCAndGateway(t *testing.T) {
 	if err != nil || len(results.Results) != 2 {
 		t.Fatalf("search: %v %v", results, err)
 	}
+	compact, err := client.Search(tenant, &pb.SearchRequest{Vector: []float32{1, 0}, Namespace: "tenant", TopK: 2, OmitVectorData: true})
+	if err != nil || len(compact.Results) != 2 || len(compact.Results[0].Vector.Data) != 0 || len(results.Results[0].Vector.Data) != 2 {
+		t.Fatalf("RPC projection changed default response: %v", err)
+	}
 	if _, err := client.Search(tenant, &pb.SearchRequest{Vector: []float32{1}, Namespace: "tenant", TopK: 2}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("dimension status: %v", err)
 	}

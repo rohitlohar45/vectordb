@@ -30,6 +30,7 @@ type SearchResult struct {
 
 // Node represents an element in the HNSW multi-layer graph.
 type Node struct {
+	slot      int
 	id        string
 	vector    []float32 // Pre-normalized vector
 	rawVector []float32 // Original vector
@@ -42,6 +43,9 @@ type Node struct {
 
 // Index represents the Hierarchical Navigable Small World index.
 type Index struct {
+	visitPool  sync.Pool
+	slotCount  int
+	freeSlots  []int
 	config     Config
 	mL         float64
 	mu         sync.RWMutex
@@ -80,6 +84,7 @@ func NewIndex(config Config) *Index {
 	}
 
 	return &Index{
+		visitPool:  sync.Pool{New: func() any { return &visits{} }},
 		config:     config,
 		mL:         mL,
 		nodes:      make(map[string]*Node),
@@ -87,6 +92,42 @@ func NewIndex(config Config) *Index {
 		maxLevel:   -1,
 		rand:       rand.New(rand.NewSource(time.Now().UnixNano())),
 	}
+}
+
+type visits struct {
+	marks []uint32
+	epoch uint32
+	items []distItem
+}
+
+func (v *visits) item(node *Node, distance float32) *distItem {
+	v.items = append(v.items, distItem{node: node, dist: distance})
+	return &v.items[len(v.items)-1]
+}
+func (idx *Index) releaseVisits(v *visits) {
+	clear(v.items)
+	v.items = v.items[:0]
+	idx.visitPool.Put(v)
+}
+
+func (idx *Index) acquireVisits() *visits {
+	v := idx.visitPool.Get().(*visits)
+	if len(v.marks) < idx.slotCount {
+		v.marks = append(v.marks, make([]uint32, idx.slotCount-len(v.marks))...)
+	}
+	v.epoch++
+	if v.epoch == 0 {
+		clear(v.marks)
+		v.epoch = 1
+	}
+	return v
+}
+func (v *visits) mark(node *Node) bool {
+	if v.marks[node.slot] == v.epoch {
+		return false
+	}
+	v.marks[node.slot] = v.epoch
+	return true
 }
 
 type distItem struct {
@@ -150,8 +191,17 @@ func normalize(v []float32) ([]float32, bool) {
 
 // distance calculates cosine distance between two pre-normalized vectors: 1 - dot_product.
 func (idx *Index) distance(a, b []float32) float32 {
-	var dot float32
-	for i := range a {
+	b = b[:len(a)]
+	var x0, x1, x2, x3 float32
+	i := 0
+	for ; i+3 < len(a); i += 4 {
+		x0 += a[i] * b[i]
+		x1 += a[i+1] * b[i+1]
+		x2 += a[i+2] * b[i+2]
+		x3 += a[i+3] * b[i+3]
+	}
+	dot := x0 + x1 + x2 + x3
+	for ; i < len(a); i++ {
 		dot += a[i] * b[i]
 	}
 	dist := 1.0 - dot
@@ -218,12 +268,13 @@ func (idx *Index) shrinkConnections(n *Node, lc int, mMax int) {
 
 // searchLayerAtLevel searches for nearest neighbors to vec at a specific graph level.
 func (idx *Index) searchLayerAtLevel(vec []float32, isZero bool, ep *Node, ef int, lc int) []*distItem {
-	visited := make(map[string]bool)
+	visited := idx.acquireVisits()
+	defer idx.releaseVisits(visited)
 	candidates := &minHeap{}
 	results := &maxHeap{}
 
 	d := idx.nodeDistance(vec, isZero, ep)
-	visited[ep.id] = true
+	visited.mark(ep)
 	heap.Push(candidates, &distItem{node: ep, dist: d})
 	heap.Push(results, &distItem{node: ep, dist: d})
 
@@ -235,10 +286,9 @@ func (idx *Index) searchLayerAtLevel(vec []float32, isZero bool, ep *Node, ef in
 		}
 
 		for _, neighbor := range cand.node.friends[lc] {
-			if visited[neighbor.id] {
+			if !visited.mark(neighbor) {
 				continue
 			}
-			visited[neighbor.id] = true
 
 			nd := idx.nodeDistance(vec, isZero, neighbor)
 			if results.Len() < ef || nd < results.worstDist() {
@@ -277,8 +327,16 @@ func (idx *Index) Add(id string, vector []float32, namespace string, value any) 
 	copy(rawCopy, vector)
 
 	nodeLevel := idx.randomLevel()
+	slot := idx.slotCount
+	if len(idx.freeSlots) > 0 {
+		slot = idx.freeSlots[len(idx.freeSlots)-1]
+		idx.freeSlots = idx.freeSlots[:len(idx.freeSlots)-1]
+	} else {
+		idx.slotCount++
+	}
 
 	node := &Node{
+		slot:      slot,
 		id:        id,
 		vector:    normed,
 		rawVector: rawCopy,
@@ -491,14 +549,16 @@ func (idx *Index) searchGraph(normQuery []float32, queryIsZero bool, topK int, n
 		ef = topK
 	}
 
-	visited := make(map[string]bool)
+	visited := idx.acquireVisits()
+	defer idx.releaseVisits(visited)
 	candidates := &minHeap{}
 	results := &maxHeap{}
 
-	visited[curr.id] = true
-	heap.Push(candidates, &distItem{node: curr, dist: currDist})
+	visited.mark(curr)
+	first := visited.item(curr, currDist)
+	heap.Push(candidates, first)
 	if matches(curr) {
-		heap.Push(results, &distItem{node: curr, dist: currDist})
+		heap.Push(results, first)
 	}
 
 	for candidates.Len() > 0 {
@@ -509,16 +569,16 @@ func (idx *Index) searchGraph(normQuery []float32, queryIsZero bool, topK int, n
 		}
 
 		for _, neighbor := range cand.node.friends[0] {
-			if visited[neighbor.id] {
+			if !visited.mark(neighbor) {
 				continue
 			}
-			visited[neighbor.id] = true
 
 			d := idx.nodeDistance(normQuery, queryIsZero, neighbor)
 			if results.Len() < ef || d < results.worstDist() {
-				heap.Push(candidates, &distItem{node: neighbor, dist: d})
+				item := visited.item(neighbor, d)
+				heap.Push(candidates, item)
 				if matches(neighbor) {
-					heap.Push(results, &distItem{node: neighbor, dist: d})
+					heap.Push(results, item)
 					if results.Len() > ef {
 						heap.Pop(results)
 					}
@@ -551,7 +611,7 @@ func (idx *Index) Update(id string, vector []float32, namespace string, value an
 }
 
 func (idx *Index) deleteLocked(id string) error {
-	_, exists := idx.nodes[id]
+	node, exists := idx.nodes[id]
 	if !exists {
 		return nil
 	}
@@ -569,6 +629,7 @@ func (idx *Index) deleteLocked(id string) error {
 	}
 
 	delete(idx.nodes, id)
+	idx.freeSlots = append(idx.freeSlots, node.slot)
 
 	if idx.entryPoint != nil && idx.entryPoint.id == id {
 		idx.entryPoint = nil

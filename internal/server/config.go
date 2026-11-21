@@ -9,6 +9,7 @@ import (
 )
 
 type ServerConfig struct {
+	MaxInFlight  int           `json:"max_in_flight" yaml:"max_in_flight"`
 	JWTSecret    string        `json:"-" yaml:"-"`
 	JWTIssuer    string        `json:"jwt_issuer" yaml:"jwt_issuer"`
 	JWTAudience  string        `json:"jwt_audience" yaml:"jwt_audience"`
@@ -28,9 +29,12 @@ type ServerConfig struct {
 }
 
 func DefaultServerConfig() *ServerConfig {
-	return &ServerConfig{HTTPAddr: "127.0.0.1:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxBodyBytes: 1 << 20, RateLimit: 10000, RateBurst: 20000}
+	return &ServerConfig{MaxInFlight: 128, HTTPAddr: "127.0.0.1:8080", ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxBodyBytes: 1 << 20, RateLimit: 10000, RateBurst: 20000}
 }
 func (c *ServerConfig) Validate() error {
+	if c.MaxInFlight < 0 || c.MaxInFlight > 65536 {
+		return errors.New("max_in_flight must be between 1 and 65536, or zero for the default")
+	}
 	if c.GRPCAddr != "" {
 		return errors.New("gRPC shares HTTPAddr; remove grpc_addr")
 	}

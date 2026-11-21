@@ -173,3 +173,69 @@ func TestBatchValidationAndConcurrentWrites(t *testing.T) {
 		t.Fatal("batch delete crossed namespace")
 	}
 }
+
+func TestCompactSearchPreservesStoredEmbedding(t *testing.T) {
+	d, err := NewVectorDB(&Config{DataDir: t.TempDir(), DimensionSize: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := context.Background()
+	if err := d.Insert(ctx, &Vector{ID: "x", Data: []float32{1, 0}, Metadata: map[string]interface{}{"tag": "test"}}); err != nil {
+		t.Fatal(err)
+	}
+	q := &SearchQuery{Vector: []float32{1, 0}, TopK: 1, OmitVectorData: true}
+	compact, err := d.Search(ctx, q)
+	if err != nil || len(compact) != 1 || compact[0].Vector.Data != nil || compact[0].Vector.Metadata["tag"] != "test" {
+		t.Fatalf("compact response: %v %v", compact, err)
+	}
+	q.OmitVectorData = false
+	full, err := d.Search(ctx, q)
+	if err != nil || len(full) != 1 || len(full[0].Vector.Data) != 2 || full[0].Vector.Data[0] != 1 {
+		t.Fatal("projection changed stored embedding", err)
+	}
+}
+
+func TestSearchDoesNotObservePartialLocalBatch(t *testing.T) {
+	d, err := NewVectorDB(&Config{DataDir: t.TempDir(), DimensionSize: 2, Shards: 8, IndexType: "brute"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := context.Background()
+	batch := func(version int) []*Vector {
+		return []*Vector{{ID: "left", Data: []float32{1, 0}, Metadata: map[string]interface{}{"version": version}}, {ID: "right", Data: []float32{0, 1}, Metadata: map[string]interface{}{"version": version}}}
+	}
+	if err := d.BatchInsert(ctx, batch(0)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 1; i <= 100; i++ {
+			if err := d.BatchInsert(ctx, batch(i)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for i := 0; i < 1000; i++ {
+		results, err := d.Search(ctx, &SearchQuery{Vector: []float32{1, 1}, TopK: 2})
+		if err != nil || len(results) != 2 {
+			t.Fatal(err)
+		}
+		if results[0].Vector.Metadata["version"] != results[1].Vector.Metadata["version"] {
+			t.Fatal("search observed a partially applied local batch")
+		}
+		if i%50 == 0 {
+			snapshot, err := d.Export(ctx)
+			if err != nil || len(snapshot) != 2 {
+				t.Fatal("export failed", err)
+			}
+			if snapshot[0].Metadata["version"] != snapshot[1].Metadata["version"] {
+				t.Fatal("export observed a partially persisted batch")
+			}
+		}
+	}
+	<-done
+}

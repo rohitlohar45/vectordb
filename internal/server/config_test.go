@@ -73,3 +73,14 @@ func TestServerConfig_Validate(t *testing.T) {
 		})
 	}
 }
+
+func TestDebugServerRequiresLoopback(t *testing.T) {
+	for _, addr := range []string{":6060", "0.0.0.0:6060", "example.com:6060", "bad"} {
+		if _, err := NewDebugServer(addr); err == nil {
+			t.Fatal("public debug address accepted", addr)
+		}
+	}
+	if _, err := NewDebugServer("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+}

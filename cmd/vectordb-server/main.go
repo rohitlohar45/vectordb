@@ -80,6 +80,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	cfg := &app.Server
 	mode := env("VECTORDB_MODE", app.Mode)
+	debugAddress := os.Getenv("VECTORDB_DEBUG_ADDR")
 	dataDir := env("VECTORDB_DATA_DIR", app.Database.DataDir)
 	indexType := env("VECTORDB_INDEX_TYPE", app.Database.IndexType)
 	dimension, err := envInt("VECTORDB_DIMENSION", app.Database.DimensionSize)
@@ -106,6 +107,7 @@ func run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("vectordb-server", flag.ContinueOnError)
 	fs.StringVar(&configPath, "config", configPath, "YAML configuration file")
 	fs.StringVar(&mode, "mode", mode, "standalone, replica or coordinator")
+	fs.StringVar(&debugAddress, "debug-addr", debugAddress, "Optional loopback profiling listener")
 	fs.IntVar(&app.Database.Shards, "shards", app.Database.Shards, "In-process index shards")
 	fs.IntVar(&app.Database.EfSearch, "ef-search", app.Database.EfSearch, "HNSW search beam size")
 	fs.StringVar(&dataDir, "data-dir", dataDir, "Persistent data directory")
@@ -128,6 +130,13 @@ func run(ctx context.Context, args []string) error {
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
+	}
+	var debugServer *http.Server
+	if debugAddress != "" {
+		debugServer, err = server.NewDebugServer(debugAddress)
+		if err != nil {
+			return err
+		}
 	}
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(logLevel)); err != nil {
@@ -180,7 +189,10 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	srv := server.NewHTTPServer(cfg, d, logger)
-	serverErr := make(chan error, 1)
+	serverErr := make(chan error, 2)
+	if debugServer != nil {
+		go func() { serverErr <- debugServer.ListenAndServe() }()
+	}
 	go func() { serverErr <- srv.Start() }()
 	logger.Info("starting VectorDB", "version", version, "addr", cfg.HTTPAddr, "index", indexType, "dimension", dimension)
 	select {
@@ -193,6 +205,9 @@ func run(ctx context.Context, args []string) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	shutdownErr := srv.Shutdown(shutdownCtx)
+	if debugServer != nil {
+		shutdownErr = errors.Join(shutdownErr, debugServer.Shutdown(shutdownCtx))
+	}
 	return errors.Join(err, shutdownErr, d.Close())
 }
 

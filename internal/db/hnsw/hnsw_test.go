@@ -372,3 +372,57 @@ func TestDuplicateVectorsReturnRequestedCount(t *testing.T) {
 		}
 	}
 }
+
+func TestRecallAt128DimensionsAfterBufferReuse(t *testing.T) {
+	cfg := DefaultConfig(128)
+	cfg.EfSearch = 64
+	idx := NewIndex(cfg)
+	idx.rand = rand.New(rand.NewSource(17))
+	rng := rand.New(rand.NewSource(23))
+	vectors := make([][]float32, 1000)
+	for i := range vectors {
+		vectors[i] = randomVec(128, rng)
+		if err := idx.Add(fmt.Sprint(i), vectors[i], "a", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Repeated updates and deletes exercise reusable visitation slots.
+	for i := 0; i < 100; i++ {
+		if err := idx.Update(fmt.Sprint(i), vectors[i], "a", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var hits int
+	for queryIndex := 0; queryIndex < 32; queryIndex++ {
+		query := randomVec(128, rng)
+		norm, _ := normalize(query)
+		exact := make([]struct {
+			id       string
+			distance float32
+		}, len(vectors))
+		for i, vector := range vectors {
+			normalized, _ := normalize(vector)
+			exact[i].id = fmt.Sprint(i)
+			exact[i].distance = idx.distance(norm, normalized)
+		}
+		sort.Slice(exact, func(i, j int) bool { return exact[i].distance < exact[j].distance })
+		result, err := idx.Search(query, 10, "a", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wanted := map[string]bool{}
+		for _, item := range exact[:10] {
+			wanted[item.id] = true
+		}
+		for _, item := range result {
+			if wanted[item.ID] {
+				hits++
+			}
+		}
+	}
+	recall := float64(hits) / 320
+	if recall < .9 {
+		t.Fatalf("recall@10 %.3f is below 0.90", recall)
+	}
+	t.Logf("recall@10 %.3f", recall)
+}

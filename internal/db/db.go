@@ -27,6 +27,7 @@ type writeRequest struct {
 }
 
 type VectorDB struct {
+	exportMu  sync.RWMutex
 	storage   *Storage
 	wal       *WAL
 	segments  []segment
@@ -334,7 +335,35 @@ func (db *VectorDB) writeLoop() {
 		}
 	}
 }
-func (db *VectorDB) apply(entries []*WALEntry) error {
+func (db *VectorDB) apply(entries []*WALEntry) (err error) {
+	// Exports must see a complete durable batch, while ordinary searches may
+	// continue reading the previous published version during disk sync.
+	db.exportMu.Lock()
+	defer func() {
+		if err != nil {
+			db.failureMu.Lock()
+			db.failed = err
+			db.failureMu.Unlock()
+		}
+		db.exportMu.Unlock()
+	}()
+	if db.wal != nil {
+		if err := db.wal.AppendBatch(entries); err != nil {
+			return err
+		}
+	}
+	if err := db.storage.Apply(entries); err != nil {
+		return err
+	}
+	if err := db.publish(entries); err != nil {
+		return err
+	}
+	if db.wal != nil {
+		return db.wal.Truncate()
+	}
+	return nil
+}
+func (db *VectorDB) publish(entries []*WALEntry) (err error) {
 	affected := map[int]bool{}
 	for _, e := range entries {
 		affected[db.shard(e.Vector.Namespace, e.Vector.ID)] = true
@@ -348,18 +377,15 @@ func (db *VectorDB) apply(entries []*WALEntry) error {
 		db.segments[i].mu.Lock()
 	}
 	defer func() {
+		if err != nil {
+			db.failureMu.Lock()
+			db.failed = err
+			db.failureMu.Unlock()
+		}
 		for _, i := range order {
 			db.segments[i].mu.Unlock()
 		}
 	}()
-	if db.wal != nil {
-		if err := db.wal.AppendBatch(entries); err != nil {
-			return err
-		}
-	}
-	if err := db.storage.Apply(entries); err != nil {
-		return err
-	}
 	for _, e := range entries {
 		v := e.Vector
 		seg := &db.segments[db.shard(v.Namespace, v.ID)]
@@ -374,9 +400,6 @@ func (db *VectorDB) apply(entries []*WALEntry) error {
 			}
 			addMetadata(seg, v)
 		}
-	}
-	if db.wal != nil {
-		return db.wal.Truncate()
 	}
 	return nil
 }
@@ -399,6 +422,19 @@ func (db *VectorDB) Search(ctx context.Context, q *SearchQuery) ([]*SearchResult
 	if err := ValidateFilter(q.MetadataFilter); err != nil {
 		return nil, err
 	}
+	// Keep a single view of local state across all index segments. Otherwise a
+	// search could observe half of a committed multi-vector update.
+	for i := range db.segments {
+		db.segments[i].mu.RLock()
+	}
+	defer func() {
+		for i := range db.segments {
+			db.segments[i].mu.RUnlock()
+		}
+	}()
+	if err := db.available(ctx); err != nil {
+		return nil, err
+	}
 	type response struct {
 		results []*SearchResult
 		err     error
@@ -406,8 +442,6 @@ func (db *VectorDB) Search(ctx context.Context, q *SearchQuery) ([]*SearchResult
 	responses := make(chan response, len(db.segments))
 	for i := range db.segments {
 		go func(seg *segment) {
-			seg.mu.RLock()
-			defer seg.mu.RUnlock()
 			if err := ctx.Err(); err != nil {
 				responses <- response{err: err}
 				return
@@ -450,7 +484,7 @@ func (db *VectorDB) Search(ctx context.Context, q *SearchQuery) ([]*SearchResult
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		v := copyForRead(r.Vector)
+		v := copyForRead(r.Vector, q.OmitVectorData)
 		copies = append(copies, &SearchResult{Vector: v, Distance: r.Distance})
 	}
 	return copies, nil
@@ -511,6 +545,11 @@ func (db *VectorDB) Export(ctx context.Context) ([]*Vector, error) {
 	if err := db.available(ctx); err != nil {
 		return nil, err
 	}
+	db.exportMu.RLock()
+	defer db.exportMu.RUnlock()
+	if err := db.available(ctx); err != nil {
+		return nil, err
+	}
 	for i := range db.segments {
 		db.segments[i].mu.RLock()
 	}
@@ -540,9 +579,12 @@ func copyValue(value interface{}) interface{} {
 		return value
 	}
 }
-func copyForRead(v *Vector) *Vector {
+func copyForRead(v *Vector, omitData bool) *Vector {
 	copy := *v
-	copy.Data = append([]float32(nil), v.Data...)
+	copy.Data = nil
+	if !omitData {
+		copy.Data = append([]float32(nil), v.Data...)
+	}
 	if v.Metadata != nil {
 		copy.Metadata = copyValue(v.Metadata).(map[string]interface{})
 	}

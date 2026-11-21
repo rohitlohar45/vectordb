@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"rohitlohar45/vectordb/internal/auth"
+	"rohitlohar45/vectordb/pkg"
 	"strings"
 	"testing"
 )
@@ -104,5 +105,66 @@ func TestBatchHTTPContract(t *testing.T) {
 	request("/api/v1/vectors/batch-delete", `{"ids":["x","y"],"namespace":"a"}`, 200)
 	if d.GetStats().VectorCount != 0 {
 		t.Fatal("batch delete failed")
+	}
+}
+
+type blockingSearchBackend struct {
+	Backend
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingSearchBackend) Search(ctx context.Context, q *vectordb.SearchQuery) ([]*vectordb.SearchResult, error) {
+	close(b.started)
+	select {
+	case <-b.release:
+		return b.Backend.Search(ctx, q)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+func TestOverloadRejectsAndKeepsProbesAvailable(t *testing.T) {
+	d, cleanup := setupTestDB(t, 2)
+	defer cleanup()
+	backend := &blockingSearchBackend{Backend: d, started: make(chan struct{}), release: make(chan struct{})}
+	cfg := DefaultServerConfig()
+	cfg.MaxInFlight = 1
+	srv := NewHTTPServer(cfg, backend, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	completed := make(chan struct{})
+	go func() {
+		defer close(completed)
+		srv.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/v1/vectors/search", strings.NewReader(`{"vector":[1,0]}`)))
+	}()
+	<-backend.started
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/vectors/search", strings.NewReader(`{"vector":[1,0]}`)))
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" {
+		t.Fatal("overload was not rejected", rec.Code)
+	}
+	probe := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(probe, httptest.NewRequest("GET", "/readyz", nil))
+	if probe.Code != 200 {
+		t.Fatal("overload made readiness probe unavailable")
+	}
+	close(backend.release)
+	<-completed
+	if len(srv.inFlight) != 0 {
+		t.Fatal("admission slot leaked")
+	}
+}
+
+func TestLivenessSurvivesStorageUnavailability(t *testing.T) {
+	d, cleanup := setupTestDB(t, 2)
+	defer cleanup()
+	srv := NewHTTPServer(nil, d, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{"/healthz": 200, "/readyz": 503} {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != want {
+			t.Fatalf("%s got %d want %d", path, rec.Code, want)
+		}
 	}
 }

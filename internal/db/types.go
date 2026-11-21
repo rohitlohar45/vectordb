@@ -18,6 +18,7 @@ type SearchResult struct {
 }
 
 type SearchQuery struct {
+	OmitVectorData bool                   `json:"omit_vector_data,omitempty"`
 	Vector         []float32              `json:"vector"`
 	TopK           int                    `json:"top_k"`
 	Namespace      string                 `json:"namespace"`

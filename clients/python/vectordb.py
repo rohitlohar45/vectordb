@@ -41,10 +41,11 @@ class Client:
     def batch_insert(self, vectors):
         return self._request("POST", "/api/v1/vectors/batch", {"vectors": vectors})
 
-    def search(self, vector, top_k=10, namespace="", metadata_filter=None):
+    def search(self, vector, top_k=10, namespace="", metadata_filter=None, omit_vector_data=False):
         return self._request("POST", "/api/v1/vectors/search", {
             "vector": vector, "top_k": top_k, "namespace": namespace,
             "metadata_filter": metadata_filter or {},
+            "omit_vector_data": omit_vector_data,
         })["results"]
 
     def update(self, vector):

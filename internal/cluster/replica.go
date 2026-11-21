@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -36,6 +37,8 @@ type ReplicaConfig struct {
 
 type readRequest struct{ done chan error }
 type Replica struct {
+	applied      atomic.Uint64
+	readFloor    atomic.Uint64
 	readMu       sync.RWMutex
 	readClosed   bool
 	reads        chan *readRequest
@@ -213,6 +216,8 @@ func (r *Replica) Apply(log *raft.Log) interface{} {
 	}
 	if err != nil {
 		r.setFailure(err)
+	} else {
+		r.applied.Store(log.Index)
 	}
 	return err
 }
@@ -369,6 +374,8 @@ func (r *Replica) Restore(reader io.ReadCloser) error {
 		return err
 	}
 	err := r.db.Restore(context.Background(), vectors)
+	r.applied.Store(0)
+	r.readFloor.Store(0)
 	if err != nil {
 		r.setFailure(err)
 	}
@@ -393,12 +400,13 @@ func (r *Replica) ReplicationStats() (float64, float64, float64) {
 	if r.raft.State() == raft.Leader {
 		leader = 1
 	}
-	return leader, float64(r.raft.CommitIndex()), float64(r.raft.AppliedIndex())
+	return leader, float64(r.raft.CommitIndex()), float64(max(r.applied.Load(), r.readFloor.Load()))
 }
 
-// Each group contains only requests received before its consensus barrier.
+// Each group contains only requests received before its quorum confirmation.
 func (r *Replica) readLoop() {
 	defer close(r.readsStopped)
+	var confirmedTerm uint64
 	for first := range r.reads {
 		group := []*readRequest{first}
 		timer := time.NewTimer(250 * time.Microsecond)
@@ -415,12 +423,83 @@ func (r *Replica) readLoop() {
 			}
 		}
 		timer.Stop()
-		err := r.raft.VerifyLeader().Error()
-		if err == nil {
-			err = r.raft.Barrier(5 * time.Second).Error()
-		}
+		err := r.confirmRead(&confirmedTerm)
 		for _, req := range group {
 			req.done <- err
 		}
 	}
+}
+
+func (r *Replica) barrierFloor(term uint64) error {
+	index := r.raft.CommitIndex()
+	if err := r.raft.Barrier(5 * time.Second).Error(); err != nil {
+		return err
+	}
+	if r.raft.State() != raft.Leader || r.raft.CurrentTerm() != term {
+		return raft.ErrNotLeader
+	}
+	r.readFloor.Store(index)
+	return nil
+}
+
+// Establish a committed entry in the current term once, then use fresh quorum
+// heartbeats and the real FSM watermark for subsequent linearizable reads.
+func (r *Replica) confirmRead(confirmedTerm *uint64) error {
+	term := r.raft.CurrentTerm()
+	if *confirmedTerm != term {
+		if err := r.barrierFloor(term); err != nil {
+			return err
+		}
+		*confirmedTerm = term
+		return nil
+	}
+	// The fence covers commands already committed when this read group starts.
+	// Writes committed during quorum confirmation overlap these reads.
+	target := r.raft.CommitIndex()
+	if err := r.raft.VerifyLeader().Error(); err != nil {
+		return err
+	}
+	if r.raft.State() != raft.Leader || r.raft.CurrentTerm() != term {
+		return raft.ErrNotLeader
+	}
+	floor := r.readFloor.Load()
+	if target <= floor {
+		return nil
+	}
+	needed := target
+	// No-ops, configuration entries, and barriers do not change vector state.
+	// Scan only the suffix not already confirmed applied by a previous read.
+	if r.applied.Load() < target {
+		needed = floor
+		for index := target; index > floor; index-- {
+			var log raft.Log
+			if err := r.store.GetLog(index, &log); err != nil {
+				// Snapshot compaction may remove that suffix during the lookup.
+				return r.barrierFloor(term)
+			}
+			if log.Type == raft.LogCommand {
+				needed = index
+				break
+			}
+		}
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(100 * time.Microsecond)
+	defer tick.Stop()
+	for r.applied.Load() < needed && needed > floor {
+		if err := r.Health(context.Background()); err != nil {
+			return err
+		}
+		if r.raft.CurrentTerm() != term {
+			return raft.ErrNotLeader
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			return context.DeadlineExceeded
+		}
+	}
+	r.readFloor.Store(target)
+	return nil
 }

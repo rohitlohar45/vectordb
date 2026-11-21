@@ -379,6 +379,7 @@ type SearchRequest struct {
 	TopK           int32                  `protobuf:"varint,2,opt,name=top_k,json=topK,proto3" json:"top_k,omitempty"`
 	Namespace      string                 `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	MetadataFilter *structpb.Struct       `protobuf:"bytes,4,opt,name=metadata_filter,json=metadataFilter,proto3" json:"metadata_filter,omitempty"`
+	OmitVectorData bool                   `protobuf:"varint,5,opt,name=omit_vector_data,json=omitVectorData,proto3" json:"omit_vector_data,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -439,6 +440,13 @@ func (x *SearchRequest) GetMetadataFilter() *structpb.Struct {
 		return x.MetadataFilter
 	}
 	return nil
+}
+
+func (x *SearchRequest) GetOmitVectorData() bool {
+	if x != nil {
+		return x.OmitVectorData
+	}
+	return false
 }
 
 // SearchResult represents a single matched vector and its distance metric.
@@ -1031,12 +1039,13 @@ const file_vectordb_v1_vectordb_proto_rawDesc = "" +
 	"\x0einserted_count\x18\x02 \x01(\x05R\rinsertedCount\x12\x1d\n" +
 	"\n" +
 	"failed_ids\x18\x03 \x03(\tR\tfailedIds\x12\x18\n" +
-	"\amessage\x18\x04 \x01(\tR\amessage\"\x9c\x01\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\"\xc6\x01\n" +
 	"\rSearchRequest\x12\x16\n" +
 	"\x06vector\x18\x01 \x03(\x02R\x06vector\x12\x13\n" +
 	"\x05top_k\x18\x02 \x01(\x05R\x04topK\x12\x1c\n" +
 	"\tnamespace\x18\x03 \x01(\tR\tnamespace\x12@\n" +
-	"\x0fmetadata_filter\x18\x04 \x01(\v2\x17.google.protobuf.StructR\x0emetadataFilter\"W\n" +
+	"\x0fmetadata_filter\x18\x04 \x01(\v2\x17.google.protobuf.StructR\x0emetadataFilter\x12(\n" +
+	"\x10omit_vector_data\x18\x05 \x01(\bR\x0eomitVectorData\"W\n" +
 	"\fSearchResult\x12+\n" +
 	"\x06vector\x18\x01 \x01(\v2\x13.vectordb.v1.VectorR\x06vector\x12\x1a\n" +
 	"\bdistance\x18\x02 \x01(\x02R\bdistance\"j\n" +

@@ -241,7 +241,7 @@ func (c *Coordinator) Search(ctx context.Context, q *vectordb.SearchQuery) ([]*v
 	parts := make([][]*pb.SearchResult, len(c.shards))
 	err = c.fanout(ctx, func(ctx context.Context, i int, shard *shardClient) error {
 		return c.call(ctx, shard, func(ctx context.Context, client pb.VectorServiceClient) error {
-			res, err := client.Search(ctx, &pb.SearchRequest{Vector: q.Vector, TopK: int32(q.TopK), Namespace: q.Namespace, MetadataFilter: filter})
+			res, err := client.Search(ctx, &pb.SearchRequest{Vector: q.Vector, TopK: int32(q.TopK), Namespace: q.Namespace, MetadataFilter: filter, OmitVectorData: q.OmitVectorData})
 			if err == nil {
 				parts[i] = res.Results
 			}

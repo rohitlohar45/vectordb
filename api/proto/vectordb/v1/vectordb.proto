@@ -73,6 +73,7 @@ message SearchRequest {
   int32 top_k = 2;
   string namespace = 3;
   google.protobuf.Struct metadata_filter = 4;
+  bool omit_vector_data = 5;
 }
 
 // SearchResult represents a single matched vector and its distance metric.

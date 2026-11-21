@@ -79,6 +79,25 @@ func TestQuorumFailoverAndSnapshotRestore(t *testing.T) {
 	if err := first.Checkpoint(); err != nil {
 		t.Fatal(err)
 	}
+	for version := 0; version < 10; version++ {
+		if err := first.Update(ctx, &vectordb.Vector{ID: "one", Namespace: "a", Data: []float32{1, 0}, Metadata: map[string]interface{}{"version": version}}); err != nil {
+			t.Fatal(err)
+		}
+		result, err := first.Search(ctx, &vectordb.SearchQuery{Vector: []float32{1, 0}, TopK: 1, Namespace: "a"})
+		if err != nil || len(result) != 1 || result[0].Vector.Metadata["version"] != float64(version) {
+			t.Fatalf("read missed completed write %d: %v %v", version, result, err)
+		}
+	}
+	_, before, _ := first.ReplicationStats()
+	for i := 0; i < 10; i++ {
+		if _, err := first.Search(ctx, &vectordb.SearchQuery{Vector: []float32{1, 0}, TopK: 1, Namespace: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, after, _ := first.ReplicationStats()
+	if after != before {
+		t.Fatal("steady-state reads appended Raft log entries", before, after)
+	}
 	firstIndex := 0
 	for i, n := range nodes {
 		if n == first {
@@ -156,6 +175,10 @@ func TestCoordinatorRoutesAndMergesWithoutPartialResults(t *testing.T) {
 	results, err := c.Search(ctx, &vectordb.SearchQuery{Vector: []float32{30, 1}, TopK: 5, Namespace: "a"})
 	if err != nil || len(results) != 5 || results[0].Vector.ID != "29" {
 		t.Fatalf("wrong global merge: %v %v", results, err)
+	}
+	compact, err := c.Search(ctx, &vectordb.SearchQuery{Vector: []float32{30, 1}, TopK: 5, Namespace: "a", OmitVectorData: true})
+	if err != nil || len(compact) != 5 || len(compact[0].Vector.Data) != 0 || compact[0].Vector.ID != "29" {
+		t.Fatalf("coordinator projection: %v %v", compact, err)
 	}
 	if err := c.Health(ctx); err != nil {
 		t.Fatal(err)

@@ -117,7 +117,7 @@ func (s *rpcService) Search(ctx context.Context, r *pb.SearchRequest) (*pb.Searc
 	if topK == 0 {
 		topK = 10
 	}
-	results, err := s.backend.Search(ctx, &vectordb.SearchQuery{Vector: r.Vector, TopK: topK, Namespace: r.Namespace, MetadataFilter: r.MetadataFilter.AsMap()})
+	results, err := s.backend.Search(ctx, &vectordb.SearchQuery{Vector: r.Vector, TopK: topK, Namespace: r.Namespace, MetadataFilter: r.MetadataFilter.AsMap(), OmitVectorData: r.OmitVectorData})
 	if err != nil {
 		return nil, rpcError(err)
 	}
@@ -195,6 +195,10 @@ func (s *HTTPServer) unaryAuth(ctx context.Context, req any, info *grpc.UnarySer
 	if err != nil {
 		return nil, rpcError(err)
 	}
+	if !s.acquire() {
+		return nil, status.Error(codes.ResourceExhausted, "server is at capacity")
+	}
+	defer s.release()
 	return next(ctx, req)
 }
 
@@ -205,6 +209,9 @@ type authenticatedStream struct {
 
 func (s authenticatedStream) Context() context.Context { return s.ctx }
 func (s *HTTPServer) streamAuth(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, next grpc.StreamHandler) error {
+	if s.db == nil || !s.ready.Load() {
+		return status.Error(codes.Unavailable, "database not ready")
+	}
 	md, _ := metadata.FromIncomingContext(stream.Context())
 	tokens := md.Get("authorization")
 	token := ""
@@ -215,5 +222,9 @@ func (s *HTTPServer) streamAuth(srv any, stream grpc.ServerStream, info *grpc.St
 	if err != nil {
 		return rpcError(err)
 	}
+	if !s.acquire() {
+		return status.Error(codes.ResourceExhausted, "server is at capacity")
+	}
+	defer s.release()
 	return next(srv, authenticatedStream{ServerStream: stream, ctx: ctx})
 }
