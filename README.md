@@ -69,7 +69,9 @@ Send `Authorization: Bearer <token>` on authenticated requests.
 IDs are unique per namespace. An empty search namespace searches all namespaces;
 an empty delete namespace targets that namespace only. Scoped keys must specify
 an allowed namespace. Filters support equality, `$eq`, `$ne`, `$gt`, `$gte`,
-`$lt`, `$lte`, `$exists` and `$nexists`. HTTP bodies are limited to 1 MiB, batches
+`$lt`, `$lte`, `$exists` and `$nexists`. Set `omit_vector_data: true` to return
+IDs, distances and metadata without copying embeddings. The default includes
+embeddings. HTTP bodies are limited to 1 MiB, batches
 to 1000 vectors, and `top_k` to 1000 (default 10). HNSW results are approximate.
 
 Use `--config file.yaml`; examples are in `deploy/docker/config`. YAML supports
@@ -93,14 +95,16 @@ Go library: `rohitlohar45/vectordb/pkg`. Generated gRPC clients and service cont
 ```sh
 make check test build security
 make bench
-make loadtest ARGS="-rps 100000 -concurrency 512 -duration 60s -max-p99 10ms"
+make loadtest ARGS="-rps 100000 -concurrency 512 -duration 60s -max-search-p99 10ms"
 ```
 
 The load generator reports offered, successful, failed and dropped requests,
 achieved throughput, and p50/p95/p99 including queue delay. Failed acceptance
 thresholds produce a nonzero exit. 100K requests/s is a target, not a verified
 capacity claim. The recorded local development run in
-`tests/loadtest/local-result.json` did not meet the throughput or latency targets.
+`tests/loadtest/local-result.json` records the earlier baseline;
+`tests/loadtest/capacity-result.json` records the optimized implementation.
+The 100K target remains unmet.
 Results depend on data size, dimension, recall, hardware and
 quorum costs. Kubernetes deployment and dynamic rebalancing are not included.
 
@@ -109,3 +113,31 @@ identity, Raft logs/snapshots and Badger files together. Restore with the same
 static membership and dimension, then verify readiness and counts. Disk write
 failures make a node unavailable until restart and recovery. A canceled or
 failed write may have committed; retries with the same IDs are safe.
+
+The 30-second synthetic checks passed at 1,000 full-vector searches/s (p99
+6.7 ms) and at 500 requests/s with 1% writes under a proposed 20 ms search /
+50 ms insert pilot SLO. The mixed run still missed the original 10 ms search
+target. These are local observations, not production guarantees.
+
+For an initial production pilot, use this as a rebuildable search index backed
+by your canonical data store. The capped local profile starts at 500 requests/s
+and 64 concurrent requests; these are starter limits, not a capacity guarantee:
+
+```sh
+docker compose -f deploy/docker/compose.yml -f deploy/docker/pilot.yml up --build -d
+make loadtest ARGS="-rps 500 -write-percent 1 -omit-vector-data -duration 30s -max-search-p99 20ms -max-insert-p99 50ms"
+```
+
+Qualify your actual vector count, dimensions, filters, recall, write mix and
+latency SLO with sustained load and one replica unavailable. Use rate limits,
+deadlines and bounded retries with jitter for overload responses (HTTP 429 / gRPC
+ResourceExhausted). The server admits at most `max_in_flight` requests (default
+128) and keeps probes available under overload. Liveness is separate from database
+readiness. Monitor rejected requests, p99, errors, memory and disk; verify backups
+by restoring them. Roll out gradually with an application fallback when search
+is unavailable. Replicas on one Docker host do not protect against host failure;
+HA deployment needs independent failure domains. The distributed mode still needs
+longer soak tests and an independent correctness review before critical use.
+
+Profiling is disabled by default. `--debug-addr 127.0.0.1:6060` enables a loopback
+pprof listener for CPU, heap and goroutine profiles. Never expose it remotely.

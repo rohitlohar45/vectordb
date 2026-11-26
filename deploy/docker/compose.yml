@@ -3,6 +3,7 @@ x-node: &node
     context: ../..
   image: vectordb:local
   environment:
+    GOMAXPROCS: ${VECTORDB_GOMAXPROCS:-2}
     VECTORDB_API_TOKEN: ${VECTORDB_CLUSTER_TOKEN:?Set VECTORDB_CLUSTER_TOKEN}
   restart: unless-stopped
   read_only: true
@@ -22,6 +23,7 @@ services:
   coordinator:
     <<: *node
     environment:
+      GOMAXPROCS: ${VECTORDB_GOMAXPROCS:-2}
       VECTORDB_API_TOKEN: ${VECTORDB_API_TOKEN:?Set VECTORDB_API_TOKEN}
       VECTORDB_CLUSTER_TOKEN: ${VECTORDB_CLUSTER_TOKEN:?Set VECTORDB_CLUSTER_TOKEN}
     ports: ["127.0.0.1:8080:8080"]

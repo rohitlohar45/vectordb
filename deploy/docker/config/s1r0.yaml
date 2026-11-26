@@ -8,7 +8,7 @@ database:
   dimension_size: 128
   index_type: hnsw
   wal_enabled: true
-  shards: 4
+  shards: 2
   ef_search: 64
 replica:
   id: s1r0

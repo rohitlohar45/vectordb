@@ -16,6 +16,11 @@ groups:
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "A replica is behind committed writes"}
+      - alert: VectorDBOverload
+        expr: sum(rate(vectordb_requests_rejected_total{job="coordinator"}[1m])) > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Coordinator is rejecting requests at its concurrency limit"}
       - alert: VectorDBNodeDown
         expr: up == 0
         for: 1m

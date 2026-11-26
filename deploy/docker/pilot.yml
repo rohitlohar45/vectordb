@@ -1,0 +1,4 @@
+services:
+  coordinator:
+    volumes:
+      - ./config/coordinator-pilot.yaml:/config/config.yaml:ro
